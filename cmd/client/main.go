@@ -159,7 +159,11 @@ func (c config) loop(ctx context.Context, send bool, interval time.Duration) err
 	run := func(active context.Context) error {
 		var workers sync.WaitGroup
 		for range c.maxReceivers {
-			workers.Go(func() { c.sessionLoop(active, true, interval) })
+			workers.Go(func() {
+				if err := c.sessionLoop(active, true, interval); err != nil {
+					log.Printf("sender worker: %v", err)
+				}
+			})
 		}
 		workers.Wait()
 		return nil
@@ -206,12 +210,9 @@ func (c *config) validate(mode string, interval time.Duration) {
 	if err := (selection{c.route, c.files, c.order}).validate(); err != nil {
 		log.Fatal(err)
 	}
-	c.validateListing(mode)
+	c.validateRoutes(mode)
 	if c.maxReceivers < 1 || c.maxReceivers > 8 {
 		log.Fatal("-max-receivers must be between 1 and 8")
-	}
-	if c.route != "" && mode != receiveMode {
-		log.Fatal("-route requires receive mode and a local route ID without a path or device prefix")
 	}
 	c.server = strings.TrimRight(c.server, "/")
 	if !validServer(c.server) {
@@ -225,7 +226,10 @@ func (c *config) validate(mode string, interval time.Duration) {
 	}
 }
 
-func (c config) validateListing(mode string) {
+func (c config) validateRoutes(mode string) {
+	if c.route != "" && mode != receiveMode {
+		log.Fatal("-route requires receive mode and a local route ID without a path or device prefix")
+	}
 	if c.list && (mode != receiveMode || c.route != "") {
 		log.Fatal("-list-routes requires receive mode without -route")
 	}

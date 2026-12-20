@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -12,19 +13,33 @@ import (
 	"unchained/internal/signal"
 )
 
+func stopReceiver(t *testing.T, stop context.CancelFunc, result <-chan error) {
+	t.Helper()
+	stop()
+	if err, ok := <-result; ok && !errors.Is(err, context.Canceled) {
+		t.Errorf("expected canceled receiver, got %v", err)
+	}
+}
+
+const receiverLogFile = "rlog.zst"
+
 func TestConcurrentReceivers(t *testing.T) {
+	const camera = "fcamera.hevc"
 	relay := httptest.NewServer(signal.Handler())
 	defer relay.Close()
 	src := t.TempDir()
 	payload := bytes.Repeat([]byte("data"), 1024)
 	writeSyncFixtures(t, src, payload)
-	base := config{server: relay.URL, token: "test"}
-	sender := base
-	sender.dir = src
-	sender.files = fileSet{"fcamera.hevc": true, "rlog.zst": true}
-	sender.cache = testCache(t, src)
-	sender.maxReceivers = 3
-	sender.bandwidth = 1 << 20
+	base := config{server: relay.URL, token: t.Name()}
+	sender := config{
+		server:       base.server,
+		token:        base.token,
+		dir:          src,
+		files:        fileSet{camera: true, receiverLogFile: true},
+		cache:        testCache(t, src),
+		maxReceivers: 3,
+		bandwidth:    1 << 20,
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	done := make(chan error, 1)
 	go func() { done <- sender.loop(ctx, true, time.Hour) }()
@@ -39,7 +54,7 @@ func TestConcurrentReceivers(t *testing.T) {
 	startSlow := func() (context.CancelFunc, <-chan error) {
 		recv := base
 		recv.dir = t.TempDir()
-		recv.files = fileSet{"fcamera.hevc": true}
+		recv.files = fileSet{camera: true}
 		recv.bandwidth = 1
 		active, stop := context.WithCancel(ctx)
 		result := make(chan error, 1)
@@ -47,7 +62,7 @@ func TestConcurrentReceivers(t *testing.T) {
 			defer close(result)
 			result <- recv.session(active, false)
 		}()
-		path := filepath.Join(recv.dir, "segment", "fcamera.hevc"+partialSuffix)
+		path := filepath.Join(recv.dir, "segment", camera+partialSuffix)
 		for {
 			if info, err := os.Stat(path); err == nil && info.Size() > 0 {
 				return stop, result
@@ -61,28 +76,31 @@ func TestConcurrentReceivers(t *testing.T) {
 		}
 	}
 	stopFirst, first := startSlow()
-	defer func() { stopFirst(); <-first }()
+	defer stopReceiver(t, stopFirst, first)
 	stopSecond, second := startSlow()
-	defer func() { stopSecond(); <-second }()
-	stopFirst()
-	<-first
+	defer stopReceiver(t, stopSecond, second)
+	stopReceiver(t, stopFirst, first)
 
 	// The first slot is cooling down for an hour; the third must still work.
 	fast := base
 	fast.dir = t.TempDir()
-	fast.files = fileSet{"rlog.zst": true}
+	fast.files = fileSet{receiverLogFile: true}
 	if err := fast.session(ctx, false); err != nil {
 		t.Fatal(err)
 	}
-	got, err := os.ReadFile(filepath.Join(fast.dir, "segment", "rlog.zst"))
-	if err != nil || !bytes.Equal(got, payload) {
-		t.Fatalf("third receiver got %d bytes: %v", len(got), err)
-	}
+	checkReceiverPayload(t, fast.dir, payload)
 	select {
 	case err := <-second:
-		stopSecond()
 		t.Fatalf("unrelated receiver disconnected: %v", err)
 	default:
+	}
+}
+
+func checkReceiverPayload(t *testing.T, dir string, payload []byte) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Join(dir, "segment", receiverLogFile))
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("third receiver got %d bytes: %v", len(got), err)
 	}
 }
 

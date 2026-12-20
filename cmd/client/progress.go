@@ -39,11 +39,12 @@ func payloadLimiter(b bandwidth) *rate.Limiter {
 }
 
 func (l *link) limit(local, remote bandwidth) {
-	if local == 0 || (remote > 0 && remote < local) {
+	switch {
+	case local == 0 || (remote > 0 && remote < local):
 		l.limiter = payloadLimiter(remote)
-	} else if l.sharedLimit != nil {
+	case l.sharedLimit != nil:
 		l.limiter = l.sharedLimit
-	} else {
+	default:
 		l.limiter = payloadLimiter(local)
 	}
 }
