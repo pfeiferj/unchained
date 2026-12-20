@@ -93,6 +93,8 @@ func main() {
 	log.Printf("%s: %s", *mode, c.dir)
 	if !send {
 		*interval = 5 * time.Second
+	} else if onComma() {
+		c.checkNetwork = checkNetwork
 	}
 	if err := c.run(send, *interval); err != nil {
 		log.Fatal(err)

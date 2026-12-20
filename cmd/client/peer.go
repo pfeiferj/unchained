@@ -20,6 +20,7 @@ import (
 )
 
 type config struct {
+	checkNetwork             func(context.Context) error
 	server, token, stun, dir string
 	age                      time.Duration
 	files                    fileSet
@@ -123,9 +124,11 @@ func readSignal(body io.Reader) ([]byte, error) {
 }
 
 type link struct {
-	ctx   context.Context
-	dc    *webrtc.DataChannel
-	inbox chan []byte
+	ctx          context.Context
+	dc           *webrtc.DataChannel
+	inbox        chan []byte
+	checkNetwork func(context.Context) error
+	nextCheck    time.Time
 }
 
 func (l *link) read() ([]byte, error) {
@@ -151,10 +154,32 @@ func (l *link) write(data []byte) error {
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
+	if err := l.allowWrite(); err != nil {
+		return err
+	}
 	return l.dc.Send(data)
 }
 
+func (l *link) allowWrite() error {
+	if l.checkNetwork != nil && !time.Now().Before(l.nextCheck) {
+		if err := l.checkNetwork(l.ctx); err != nil {
+			return err
+		}
+		l.nextCheck = time.Now().Add(time.Second)
+	}
+	return nil
+}
+
 func (c config) session(parent context.Context, send bool) error {
+	if send && c.checkNetwork != nil {
+		if err := c.checkNetwork(parent); err != nil {
+			return err
+		}
+	}
+	return c.connect(parent, send)
+}
+
+func (c config) connect(parent context.Context, send bool) error {
 	var remote webrtc.SessionDescription
 	challenge, err := c.exchange(parent, "challenge", nil, !send, nil)
 	if err != nil {
@@ -209,7 +234,7 @@ func channelSetup(ctx context.Context, cancel context.CancelFunc, pc *webrtc.Pee
 			cancel()
 			return
 		}
-		l := &link{ctx, dc, make(chan []byte, 64)}
+		l := &link{ctx: ctx, dc: dc, inbox: make(chan []byte, 64)}
 		dc.OnClose(cancel)
 		dc.OnError(func(error) { cancel() })
 		dc.OnMessage(func(m webrtc.DataChannelMessage) {
@@ -276,6 +301,7 @@ func (c config) transfer(ctx context.Context, ready <-chan *link, send bool) err
 	select {
 	case l := <-ready:
 		if send {
+			l.checkNetwork = c.checkNetwork
 			return l.upload(c)
 		}
 		return l.receive(c.dir, c.files, c.route)

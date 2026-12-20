@@ -109,7 +109,8 @@ With `-route`, the receiver exits successfully after a complete sender scan that
 
 ## Behavior
 
-- Sender defaults to `/data/media/0/realdata`. It recursively copies only selected regular files, including potentially sensitive camera footage. Use `-dir` to narrow the source. There is no Wi-Fi, ignition, or bandwidth guard; use a suitable network and run while parked.
+- Sender defaults to `/data/media/0/realdata`. It recursively copies only selected regular files, including potentially sensitive camera footage. Use `-dir` to narrow the source. There is no ignition guard; run while parked.
+- Native comma senders (`/AGNOS` or `/TICI` present) check NetworkManager via `busctl` before signaling and before sending data, then once per second while uploading. Only unmetered or guessed-unmetered connections are allowed. Metered, unknown, or unavailable status stops the attempt. A one-shot sender exits with an error; `-interval` retries on its next scan. A network switch can still carry buffered data before detection. This uses the system's primary connection status, not a Wi-Fi-only policy. Containers without the device markers and other hosts do not run this check.
 - Directories containing a `*.lock` entry are skipped, as are files newer than `-min-age` (default `2m`). These are heuristics, not a filesystem snapshot.
 - Each pass hashes source files and same-sized destination files with SHA-256. This avoids redundant uploads but costs disk reads. Changed files replace their destination only after verification. Use a dedicated destination. Neither source nor destination deletions are propagated.
 - Sender runs once unless `-interval` is supplied. Interrupted files restart from the beginning on the next pass. Stop with Ctrl-C.
