@@ -66,8 +66,8 @@ func (c *config) prepareDir(mode string) {
 func main() {
 	var c config
 	mode := flag.String("mode", "", "send or receive")
-	flag.StringVar(&c.server, "server", "http://127.0.0.1:8080", "signaling URL")
-	flag.StringVar(&c.stun, "stun", "", "optional stun:host:port for NAT traversal")
+	flag.StringVar(&c.server, "server", "https://unchained.pfeifer.dev", "signaling URL")
+	flag.StringVar(&c.stun, "stun", "stun:unchained.pfeifer.dev:3478", "stun:host:port for NAT traversal (empty disables STUN)")
 	flag.StringVar(&c.dir, "dir", "", "source (default /data/media/0/realdata) or required destination")
 	flag.DurationVar(&c.age, "min-age", 2*time.Minute, "ignore recently modified source files")
 	interval := flag.Duration("interval", 0, "delay between sender scans (zero sends once)")

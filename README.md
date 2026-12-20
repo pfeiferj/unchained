@@ -14,10 +14,10 @@ For linting, install [golangci-lint v2](https://golangci-lint.run/docs/welcome/i
 
 ## Docker and environment variables
 
-`make docker` builds both images. Use `make docker-client` or `make docker-server` for just one. Both images run as non-root. The server listens on `:8080` in Docker; this example publishes it only to the host for local use or a reverse proxy:
+`make docker` builds both images. Use `make docker-client` or `make docker-server` for just one. Both images run as non-root. The server runs HTTP signaling and UDP STUN. This example keeps HTTP on localhost for a reverse proxy and publishes STUN directly:
 
 ```sh
-docker run --rm -p 127.0.0.1:8080:8080 unchained-server
+docker run --rm -p 127.0.0.1:8080:8080 -p 3478:3478/udp unchained-server
 ```
 
 On Linux, host networking lets the client advertise host addresses for WebRTC and reach the local server. Run as your own UID to access bind mounts. For a receiver with a copied `sync.token`:
@@ -26,6 +26,7 @@ On Linux, host networking lets the client advertise host addresses for WebRTC an
 mkdir -p backup
 docker run --rm --network host --user "$(id -u):$(id -g)" \
   -v "$PWD/backup:/data" -v "$PWD/sync.token:/sync.token:ro" \
+  -e UNCHAINED_SERVER=http://127.0.0.1:8080 -e UNCHAINED_STUN=stun:127.0.0.1:3478 \
   -e UNCHAINED_MODE=receive -e UNCHAINED_DIR=/data \
   -e UNCHAINED_TOKEN_FILE=/sync.token unchained-client
 ```
@@ -36,18 +37,20 @@ For a sender, mount the source read-only and persist the generated token separat
 mkdir -p pairing
 docker run --rm --network host --user "$(id -u):$(id -g)" \
   -v "$PWD/sample:/data:ro" -v "$PWD/pairing:/pairing" \
+  -e UNCHAINED_SERVER=http://127.0.0.1:8080 -e UNCHAINED_STUN=stun:127.0.0.1:3478 \
   -e UNCHAINED_MODE=send -e UNCHAINED_DIR=/data \
   -e UNCHAINED_TOKEN_FILE=/pairing/sync.token -e UNCHAINED_INTERVAL=15m \
   unchained-client
 ```
 
-Copy `pairing/sync.token` securely to the receiver before starting it. For remote signaling, add `-e UNCHAINED_SERVER=https://sync.example.org` to both clients before the image name. See the networking notes below for STUN.
+Copy `pairing/sync.token` securely to the receiver before starting it. Both modes default to `https://unchained.pfeifer.dev` for signaling and `stun:unchained.pfeifer.dev:3478` for STUN. Remove both overrides to use these defaults. Changing the signaling URL does not change the STUN address.
 
 Environment variables work in native binaries too. Explicit flags override environment values, which override defaults. Pass flags after the image name.
 
 | Flag | Environment variable |
 | --- | --- |
 | `-listen` (server only) | `UNCHAINED_LISTEN` |
+| `-stun-listen` (server only) | `UNCHAINED_STUN_LISTEN` |
 | `-mode` | `UNCHAINED_MODE` |
 | `-server` | `UNCHAINED_SERVER` |
 | `-stun` | `UNCHAINED_STUN` |
@@ -65,10 +68,10 @@ The sender creates a private 256-bit token file before connecting and reuses it 
 Start the following in order, using separate terminals for the server, receiver and sender:
 
 ```sh
-./build/unchained-server
+./build/unchained-server -stun-listen 127.0.0.1:3478
 mkdir -p sample && echo hello > sample/qlog.zst
-./build/unchained-client -mode send -token-file ./sync.token -dir ./sample -min-age 0s -interval 1m
-./build/unchained-client -mode receive -token-file ./sync.token -dir ./backup
+./build/unchained-client -server http://127.0.0.1:8080 -stun stun:127.0.0.1:3478 -mode send -token-file ./sync.token -dir ./sample -min-age 0s -interval 1m
+./build/unchained-client -server http://127.0.0.1:8080 -stun stun:127.0.0.1:3478 -mode receive -token-file ./sync.token -dir ./backup
 ```
 
 The receiver stays running. Repeat the sender command to skip identical files. Keep the destination separate from the source.
@@ -91,7 +94,7 @@ Copy `build/unchained-client-arm64` to a compatible Linux comma device. Unset `S
   -server https://sync.example.org -stun stun:stun.example.org:3478
 ```
 
-Omit `-stun` on a shared LAN. STUN helps discover public addresses but does not relay traffic. Restrictive firewalls or carrier NAT can prevent direct connections; there is no TURN fallback.
+The built-in STUN listener defaults to `:3478` on UDP. Open UDP 3478 in the firewall and point the STUN hostname directly at the server; an HTTPS-only proxy will not forward it. Rate-limit public UDP independently of HTTP. Use `-stun-listen=` to disable the listener or `-stun=` to disable discovery on a client. STUN helps discover public addresses but does not relay traffic. Restrictive firewalls or carrier NAT can prevent direct connections; there is no TURN fallback.
 
 ## Selecting files
 

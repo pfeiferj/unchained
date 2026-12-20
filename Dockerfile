@@ -18,7 +18,7 @@ FROM scratch AS server
 COPY --from=build-server /unchained-server /unchained-server
 USER 65532:65532
 ENV UNCHAINED_LISTEN=:8080
-EXPOSE 8080
+EXPOSE 8080 3478/udp
 ENTRYPOINT ["/unchained-server"]
 
 FROM scratch AS client
