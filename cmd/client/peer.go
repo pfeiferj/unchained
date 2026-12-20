@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
-	"openpilot-sync/internal/signal"
+	"unchained/internal/signal"
 )
 
 type config struct {

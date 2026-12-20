@@ -1,0 +1,23 @@
+# Build outputs
+/build/
+/unchained-client
+/unchained-client-arm64
+/unchained-server
+/sync-client
+/sync-client-arm64
+/sync-server
+
+# Pairing secrets and local configuration
+*.token
+.env
+.env.*
+!.env.example
+
+# Local sync data
+/sample/
+/backup/
+
+# Go test artifacts
+*.test
+coverage.out
+coverage.html

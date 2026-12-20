@@ -1,4 +1,4 @@
-module openpilot-sync
+module unchained
 
 go 1.25.0
 

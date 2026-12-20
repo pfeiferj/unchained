@@ -1,14 +1,12 @@
-# openpilot-sync
+# unchained
 
 One-way backup from a comma device to a receiving computer using the same Go client on both. One signaling server supports multiple independent pairs without registration or server-side secrets. File names and contents travel directly over an encrypted, ordered Pion WebRTC data channel, not through the server.
 
 ## Build (Go 1.25+)
 
 ```sh
-go build -o sync-server ./cmd/server
-go build -o sync-client ./cmd/client
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o sync-client-arm64 ./cmd/client
-go test ./...
+make        # Build all three binaries in build/
+make test
 ```
 
 ## Try locally
@@ -18,29 +16,29 @@ The sender creates a private 256-bit token file before connecting and reuses it 
 Start the following in order, using separate terminals for the server, receiver and sender:
 
 ```sh
-./sync-server
+./build/unchained-server
 mkdir -p sample && echo hello > sample/qlog.zst
-./sync-client -mode send -token-file ./sync.token -dir ./sample -min-age 0s -interval 1m
-./sync-client -mode receive -token-file ./sync.token -dir ./backup
+./build/unchained-client -mode send -token-file ./sync.token -dir ./sample -min-age 0s -interval 1m
+./build/unchained-client -mode receive -token-file ./sync.token -dir ./backup
 ```
 
 The receiver stays running. Repeat the sender command to skip identical files. Keep the destination separate from the source.
 
 ## Connect across networks
 
-Run `./sync-server` behind an HTTPS reverse proxy forwarding to `127.0.0.1:8080`. Allow GET and POST on `/v2/`, disable caching, and allow at least 60 seconds for long polling. Clients only allow plaintext HTTP on localhost. The server caps concurrent requests but accepts unauthenticated traffic; add rate limiting at the proxy before exposing it publicly. Rooms are in memory, so use a single instance.
+Run `./build/unchained-server` behind an HTTPS reverse proxy forwarding to `127.0.0.1:8080`. Allow GET and POST on `/v2/`, disable caching, and allow at least 60 seconds for long polling. Clients only allow plaintext HTTP on localhost. The server caps concurrent requests but accepts unauthenticated traffic; add rate limiting at the proxy before exposing it publicly. Rooms are in memory, so use a single instance.
 
 Clients derive separate routing IDs and AES-GCM keys with HKDF-SHA256. The receiver posts a fresh encrypted challenge to the pair's stable room. The sealed challenge determines the offer room and key; the sealed offer determines the answer room and key. Replaying a challenge can disrupt setup, but stale SDP cannot complete a fresh handshake. The server can see room IDs, client IP addresses, timing and message sizes, and can block connections. It cannot read the SDP or forge authenticated messages without the pair secret.
 
-Copy the ARM64 binary to a compatible Linux comma device. Unset `SYNC_TOKEN` and start the comma command below first. It creates `/data/media/0/sync.token` with mode 0600. Copy it securely to the computer, e.g. `scp comma:/data/media/0/sync.token ~/sync.token` using your SSH alias. Never give the file to the server or commit it. Replace the example signaling URL and STUN address on both clients:
+Copy `build/unchained-client-arm64` to a compatible Linux comma device. Unset `SYNC_TOKEN` and start the comma command below first. It creates `/data/media/0/sync.token` with mode 0600. Copy it securely to the computer, e.g. `scp comma:/data/media/0/sync.token ~/sync.token` using your SSH alias. Never give the file to the server or commit it. Replace the example signaling URL and STUN address on both clients:
 
 ```sh
 # Remote computer
-./sync-client -mode receive -token-file ~/sync.token -dir ~/openpilot-backup \
+./build/unchained-client -mode receive -token-file ~/sync.token -dir ~/openpilot-backup \
   -server https://sync.example.org -stun stun:stun.example.org:3478
 
 # Comma device
-./sync-client-arm64 -mode send -interval 15m \
+./unchained-client-arm64 -mode send -interval 15m \
   -server https://sync.example.org -stun stun:stun.example.org:3478
 ```
 

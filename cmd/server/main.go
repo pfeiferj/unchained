@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"openpilot-sync/internal/signal"
+	"unchained/internal/signal"
 )
 
 func main() {

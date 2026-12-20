@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"openpilot-sync/internal/signal"
+	"unchained/internal/signal"
 )
 
 func TestSignaling(t *testing.T) {
