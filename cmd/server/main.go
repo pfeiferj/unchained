@@ -10,14 +10,20 @@ import (
 
 	"unchained/internal/flagenv"
 	"unchained/internal/signal"
+	"unchained/internal/version"
 )
 
 func main() {
 	addr := flag.String("listen", "127.0.0.1:8080", "HTTP listen address (use a TLS proxy for remote access)")
 	stunAddr := flag.String("stun-listen", ":3478", "UDP STUN listen address (empty disables STUN)")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 	if err := flagenv.Apply(flag.CommandLine); err != nil {
 		log.Fatal(err)
+	}
+	if *showVersion {
+		version.Print("unchained-server")
+		return
 	}
 	if *stunAddr != "" {
 		conn, err := net.ListenPacket("udp", *stunAddr)

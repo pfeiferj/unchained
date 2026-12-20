@@ -12,7 +12,22 @@ make lint   # Check all packages using .golangci.yml
 
 For linting, install [golangci-lint v2](https://golangci-lint.run/docs/welcome/install/local/) on your PATH. Normal builds do not require it.
 
+## Releases and CI
+
+Run `./build/unchained-client -version` or `./build/unchained-server -version` to print the version and Git revision without starting a session. Make builds default to `dev` and the current commit. Direct `go build` and Docker builds without metadata report `dev (unknown)`.
+
+`make release VERSION=v1.2.3` builds local artifacts under `build/release/` without publishing. Clients target Linux and macOS (amd64 and arm64) and Windows (amd64); servers target Linux (amd64 and arm64). For a comma device, download `unchained-client-linux-arm64` and `checksums.txt` from the same GitHub release. Verify before installing, for example on Linux:
+
+```sh
+sha256sum --check --ignore-missing checksums.txt
+chmod +x unchained-client-linux-arm64
+```
+
+GitHub Actions runs tests, race detection, vet, lint, the ARM64 build, `govulncheck`, Compose validation and both Docker builds on pushes and pull requests. Pushing a stable tag such as `v1.2.3` also publishes a GitHub release with binaries and checksums, plus Linux amd64/arm64 images `ghcr.io/<owner>/<repo>-client:v1.2.3` and `ghcr.io/<owner>/<repo>-server:v1.2.3` (lowercase). Publishing requires contents and packages write access for the workflow token. Check package visibility before sharing images.
+
 ## Docker and environment variables
+
+Run `docker compose up -d --build` to build and start the server locally. For a published image, set `UNCHAINED_IMAGE=ghcr.io/<owner>/<repo>-server:v1.2.3` in `.env` and run `docker compose up -d --no-build --pull always`. Compose binds HTTP to loopback for a reverse proxy and publishes UDP 3478 directly. Stop with `docker compose down`.
 
 `make docker` builds both images. Use `make docker-client` or `make docker-server` for just one. Both images run as non-root. The server runs HTTP signaling and UDP STUN. This example keeps HTTP on localhost for a reverse proxy and publishes STUN directly:
 
@@ -52,6 +67,7 @@ Environment variables work in native binaries too. Explicit flags override envir
 | --- | --- |
 | `-listen` (server only) | `UNCHAINED_LISTEN` |
 | `-stun-listen` (server only) | `UNCHAINED_STUN_LISTEN` |
+| `-version` | `UNCHAINED_VERSION` |
 | `-mode` | `UNCHAINED_MODE` |
 | `-server` | `UNCHAINED_SERVER` |
 | `-stun` | `UNCHAINED_STUN` |

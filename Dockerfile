@@ -1,18 +1,23 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.25-bookworm AS source
+FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS source
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY internal/ internal/
-ENV CGO_ENABLED=0
+ARG TARGETOS
+ARG TARGETARCH
+ARG VERSION=dev
+ARG COMMIT=unknown
+ENV CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH
+ENV LDFLAGS="-X unchained/internal/version.version=$VERSION -X unchained/internal/version.commit=$COMMIT"
 
 FROM source AS build-server
 COPY cmd/server/ cmd/server/
-RUN go build -trimpath -o /unchained-server ./cmd/server
+RUN go build -trimpath -ldflags "$LDFLAGS" -o /unchained-server ./cmd/server
 
 FROM source AS build-client
 COPY cmd/client/ cmd/client/
-RUN go build -trimpath -o /unchained-client ./cmd/client
+RUN go build -trimpath -ldflags "$LDFLAGS" -o /unchained-client ./cmd/client
 
 FROM scratch AS server
 COPY --from=build-server /unchained-server /unchained-server

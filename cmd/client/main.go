@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"unchained/internal/flagenv"
+	"unchained/internal/version"
 )
 
 const defaultFiles = "ecamera.hevc,fcamera.hevc,dcamera.hevc,qcamera.ts,qlog.zst,rlog.zst"
@@ -84,9 +85,14 @@ func main() {
 	flag.BoolVar(&c.list, "list-routes", false, "list routes and exit without downloading")
 	flag.DurationVar(&c.routeTimeout, "route-timeout", 0, "overall deadline for -route or -list-routes (zero waits indefinitely)")
 	flag.Var(&c.bandwidth, "bandwidth-limit", "payload bytes per second, optional K/M/G suffix (zero unlimited)")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 	if err := flagenv.Apply(flag.CommandLine); err != nil {
 		log.Fatal(err)
+	}
+	if *showVersion {
+		version.Print("unchained-client")
+		return
 	}
 	var err error
 	c.files, err = parseFiles(*files)

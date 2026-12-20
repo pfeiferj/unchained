@@ -1,0 +1,14 @@
+services:
+  server:
+    build:
+      context: .
+      target: server
+    image: ${UNCHAINED_IMAGE:-unchained-server:local}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "3478:3478/udp"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
