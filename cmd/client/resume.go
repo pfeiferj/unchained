@@ -44,7 +44,7 @@ func (l *link) sendRequested(f *os.File, path string, size int64, reply []byte) 
 	if err = l.write(fmt.Append(nil, offset)); err != nil {
 		return err
 	}
-	return l.sendFile(f, path, size-offset)
+	return l.sendFile(f, path, size, offset)
 }
 
 func verifiedOffset(f io.Reader, size int64, req resumeRequest) (int64, error) {

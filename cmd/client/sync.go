@@ -43,20 +43,51 @@ func (l *link) expect(want string) error {
 }
 
 func (l *link) upload(c config) error {
-	s, err := l.readSelection()
+	req, err := l.readSelection()
 	if err != nil {
 		return err
-	}
-	if s.Order == "" {
-		s.Order = c.order
 	}
 	root, err := os.OpenRoot(c.dir)
 	if err != nil {
 		return err
 	}
 	defer closeLogged(root)
+	l.limit(c.bandwidth, req.Limit)
+	s := req.permitted(c)
 	cutoff := time.Now().Add(-c.age)
-	files, err := plan(l.ctx, root, c.files, s)
+	if req.List || s.Route != "" {
+		return l.routeScan(root, s, cutoff, req.List)
+	}
+	if err = l.offerPlan(root, s, cutoff); err != nil {
+		return err
+	}
+	return l.endScan(complete)
+}
+
+func (l *link) routeScan(root *os.Root, s selection, cutoff time.Time, list bool) error {
+	before, err := s.scan(l.ctx, root, cutoff)
+	if err != nil {
+		return err
+	}
+	if list {
+		return l.sendRoutes(before, s.Order)
+	}
+	if err = l.offerPlan(root, s, cutoff); err != nil {
+		return err
+	}
+	after, err := s.scan(l.ctx, root, cutoff)
+	if err != nil {
+		return err
+	}
+	status := routeStatus(before[s.Route], after[s.Route])
+	if status == complete && l.progress.synced+l.progress.skipped != after[s.Route].Files {
+		status = changed
+	}
+	return l.endScan(status)
+}
+
+func (l *link) offerPlan(root *os.Root, s selection, cutoff time.Time) error {
+	files, err := plan(l.ctx, root, s.Files, s)
 	if err != nil {
 		return err
 	}
@@ -65,10 +96,8 @@ func (l *link) upload(c config) error {
 			return err
 		}
 	}
-	if err = l.write([]byte("done")); err != nil {
-		return err
-	}
-	return l.expect("ok")
+	l.progress.summary()
+	return nil
 }
 
 func skipLocked(root *os.Root, path string) error {
@@ -131,27 +160,34 @@ func (l *link) offerContents(f *os.File, path string, info os.FileInfo) error {
 		return err
 	}
 	if string(reply) == "skip" {
+		l.progress.skipped++
 		return nil
 	}
 	return l.sendRequested(f, path, size, reply)
 }
 
-func (l *link) sendFile(f *os.File, path string, size int64) error {
-	buf := make([]byte, chunk)
-	for left := size; left > 0; {
-		n, err := io.ReadFull(f, buf[:min(left, chunk)])
+func (l *link) sendFile(f *os.File, path string, size, offset int64) error {
+	block := chunk
+	if l.limiter != nil {
+		block = l.limiter.Burst()
+	}
+	buf := make([]byte, block)
+	for left := size - offset; left > 0; {
+		n, err := io.ReadFull(f, buf[:min(left, int64(block))])
 		if err != nil {
 			return err
 		}
-		if err = l.write(buf[:n]); err != nil {
+		if err = l.sendChunk(buf[:n]); err != nil {
 			return err
 		}
 		left -= int64(n)
+		l.progress.report(path, n, size, left)
 	}
 	if err := l.expect("ok"); err != nil {
 		return err
 	}
-	log.Printf("uploaded %q (%d bytes)", path, size)
+	l.progress.synced++
+	log.Printf("uploaded %q (%d bytes, resumed at %d)", path, size-offset, offset)
 	return nil
 }
 
@@ -165,18 +201,21 @@ func matchesRoute(path, route string) bool {
 }
 
 func (l *link) receive(c config) error {
-	root, err := os.OpenRoot(c.dir)
-	if err != nil {
-		return err
-	}
-	defer closeLogged(root)
-	request, err := json.Marshal(selection{c.route, c.files, c.order})
+	request, err := json.Marshal(syncRequest{selection{c.route, c.files, c.order}, c.list, c.bandwidth})
 	if err != nil {
 		return err
 	}
 	if err = l.write(request); err != nil {
 		return err
 	}
+	if c.list {
+		return l.receiveRoutes(c.output)
+	}
+	root, err := os.OpenRoot(c.dir)
+	if err != nil {
+		return err
+	}
+	defer closeLogged(root)
 	return l.receiveOffers(root, c.files, c.route)
 }
 
@@ -187,8 +226,10 @@ func (l *link) receiveOffers(root *os.Root, files fileSet, route string) error {
 		if err != nil {
 			return err
 		}
-		if string(m) == "done" {
-			return l.finishReceive(route != "" && !matched)
+		switch string(m) {
+		case complete, pending, missing, unavailable, changed:
+			l.progress.summary()
+			return l.finishStatus(route, string(m), matched)
 		}
 		var h header
 		if err = json.Unmarshal(m, &h); err != nil {
@@ -250,6 +291,7 @@ func (l *link) store(root *os.Root, h header, files fileSet) error {
 		return fmt.Errorf("invalid metadata")
 	}
 	if !files[filepath.Base(name)] {
+		l.progress.skipped++
 		return l.write([]byte("skip"))
 	}
 	same, err := l.alreadyStored(root, name, h)
@@ -257,6 +299,7 @@ func (l *link) store(root *os.Root, h header, files fileSet) error {
 		return err
 	}
 	if same {
+		l.progress.skipped++
 		return l.write([]byte("skip"))
 	}
 	return l.download(root, name, h)
@@ -285,6 +328,7 @@ func (l *link) download(root *os.Root, name string, h header) error {
 	if info, statErr := root.Lstat(name); statErr == nil {
 		l.cache.remember(name, info, h.Hash)
 	}
+	l.progress.synced++
 	log.Printf("stored %q", h.Path)
 	return l.write([]byte("ok"))
 }
@@ -308,6 +352,7 @@ func (l *link) writeContents(f *os.File, h header) error {
 			return err
 		}
 		left -= int64(len(data))
+		l.progress.report(h.Path, len(data), h.Size, left)
 	}
 	if !bytes.Equal(hash.Sum(nil), h.Hash) {
 		return fmt.Errorf("checksum mismatch")

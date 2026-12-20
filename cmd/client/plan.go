@@ -45,14 +45,23 @@ func (s selection) validate() error {
 	return nil
 }
 
-func (l *link) readSelection() (selection, error) {
-	var s selection
+type syncRequest struct {
+	selection
+	List  bool
+	Limit bandwidth
+}
+
+func (l *link) readSelection() (syncRequest, error) {
+	var s syncRequest
 	data, err := l.read()
 	if err != nil {
 		return s, err
 	}
 	if err = json.Unmarshal(data, &s); err != nil {
 		return s, err
+	}
+	if s.Limit < 0 || (s.List && s.Route != "") {
+		return s, fmt.Errorf("invalid sync request")
 	}
 	return s, s.validate()
 }

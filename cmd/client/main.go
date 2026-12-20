@@ -45,13 +45,18 @@ func validServer(server string) bool {
 	return u.Scheme == "https" || (local && u.Scheme == "http")
 }
 
+const receiveMode = "receive"
+
 func (c *config) prepareDir(mode string) {
 	switch mode {
 	case sendMode:
 		if c.dir == "" {
 			c.dir = "/data/media/0/realdata"
 		}
-	case "receive":
+	case receiveMode:
+		if c.list {
+			return
+		}
 		if c.dir == "" {
 			log.Fatal("specify a dedicated destination with -dir")
 		}
@@ -76,6 +81,9 @@ func main() {
 	flag.StringVar(&c.route, "route", "", "receive only this local route ID (without the --segment suffix)")
 	cacheFile := flag.String("cache", "auto", "SQLite checksum cache path (empty disables caching)")
 	flag.StringVar(&c.order, "order", "", "route order within file types: newest or oldest (receiver overrides sender)")
+	flag.BoolVar(&c.list, "list-routes", false, "list routes and exit without downloading")
+	flag.DurationVar(&c.routeTimeout, "route-timeout", 0, "overall deadline for -route or -list-routes (zero waits indefinitely)")
+	flag.Var(&c.bandwidth, "bandwidth-limit", "payload bytes per second, optional K/M/G suffix (zero unlimited)")
 	flag.Parse()
 	if err := flagenv.Apply(flag.CommandLine); err != nil {
 		log.Fatal(err)
@@ -102,6 +110,10 @@ func main() {
 }
 
 func (c config) run(send bool, interval time.Duration, cacheFile string) error {
+	if c.list {
+		cacheFile = ""
+		c.output = os.Stdout
+	}
 	if err := c.initCache(cacheFile, send); err != nil {
 		return err
 	}
@@ -116,7 +128,16 @@ func (c config) run(send bool, interval time.Duration, cacheFile string) error {
 		monitor.probe = monitor.check
 		c.monitor = &monitor
 	}
-	return c.loop(ctx, send, interval)
+	if c.routeTimeout > 0 {
+		timed, cancel := context.WithTimeout(ctx, c.routeTimeout)
+		defer cancel()
+		ctx = timed
+	}
+	err := c.loop(ctx, send, interval)
+	if ctx.Err() == context.DeadlineExceeded {
+		return fmt.Errorf("route request timed out after %s", c.routeTimeout)
+	}
+	return err
 }
 
 func (c config) loop(ctx context.Context, send bool, interval time.Duration) error {
@@ -132,8 +153,8 @@ func (c config) loop(ctx context.Context, send bool, interval time.Duration) err
 			return err
 		case err != nil:
 			log.Print(err)
-		case c.route != "":
-			log.Printf("route %s synced", c.route)
+		case c.list, c.route != "":
+			log.Print("request complete")
 			return nil
 		case !send:
 			continue
@@ -150,7 +171,8 @@ func (c *config) validate(mode string, interval time.Duration) {
 	if err := (selection{c.route, c.files, c.order}).validate(); err != nil {
 		log.Fatal(err)
 	}
-	if c.route != "" && mode != "receive" {
+	c.validateListing(mode)
+	if c.route != "" && mode != receiveMode {
 		log.Fatal("-route requires receive mode and a local route ID without a path or device prefix")
 	}
 	c.server = strings.TrimRight(c.server, "/")
@@ -162,5 +184,14 @@ func (c *config) validate(mode string, interval time.Duration) {
 	}
 	if c.age < 0 || interval < 0 {
 		log.Fatal("durations cannot be negative")
+	}
+}
+
+func (c config) validateListing(mode string) {
+	if c.list && (mode != receiveMode || c.route != "") {
+		log.Fatal("-list-routes requires receive mode without -route")
+	}
+	if c.routeTimeout < 0 || (c.routeTimeout > 0 && c.route == "" && !c.list) {
+		log.Fatal("-route-timeout requires -route or -list-routes and a nonnegative duration")
 	}
 }

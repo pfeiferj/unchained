@@ -16,10 +16,15 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
+	"golang.org/x/time/rate"
 	"unchained/internal/signal"
 )
 
 type config struct {
+	list                     bool
+	routeTimeout             time.Duration
+	bandwidth                bandwidth
+	output                   io.Writer
 	order                    string
 	cache                    *checksumCache
 	monitor                  *networkMonitor
@@ -126,10 +131,12 @@ func readSignal(body io.Reader) ([]byte, error) {
 }
 
 type link struct {
-	cache *checksumCache
-	ctx   context.Context
-	dc    *webrtc.DataChannel
-	inbox chan []byte
+	limiter  *rate.Limiter
+	progress progress
+	cache    *checksumCache
+	ctx      context.Context
+	dc       *webrtc.DataChannel
+	inbox    chan []byte
 }
 
 func (l *link) read() ([]byte, error) {
@@ -219,7 +226,7 @@ func channelSetup(ctx context.Context, cancel context.CancelFunc, pc *webrtc.Pee
 		}
 	})
 	return func(dc *webrtc.DataChannel) {
-		if dc.Label() != "unchained-v3" {
+		if dc.Label() != "unchained-v4" {
 			cancel()
 			return
 		}
@@ -243,7 +250,7 @@ func channelSetup(ctx context.Context, cancel context.CancelFunc, pc *webrtc.Pee
 
 func describe(pc *webrtc.PeerConnection, setup func(*webrtc.DataChannel), send bool, remote webrtc.SessionDescription) (webrtc.SessionDescription, error) {
 	if send {
-		dc, err := pc.CreateDataChannel("unchained-v3", nil)
+		dc, err := pc.CreateDataChannel("unchained-v4", nil)
 		if err != nil {
 			return webrtc.SessionDescription{}, err
 		}
@@ -290,6 +297,8 @@ func (c config) transfer(ctx context.Context, ready <-chan *link, send bool) err
 	select {
 	case l := <-ready:
 		l.cache = c.cache
+		l.progress.started = time.Now()
+		l.progress.last = l.progress.started
 		if send {
 			return l.upload(c)
 		}

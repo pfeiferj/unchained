@@ -61,6 +61,9 @@ Environment variables work in native binaries too. Explicit flags override envir
 | `-token-file` | `UNCHAINED_TOKEN_FILE` |
 | `-files` | `UNCHAINED_FILES` |
 | `-route` | `UNCHAINED_ROUTE` |
+| `-list-routes` | `UNCHAINED_LIST_ROUTES` |
+| `-route-timeout` | `UNCHAINED_ROUTE_TIMEOUT` |
+| `-bandwidth-limit` | `UNCHAINED_BANDWIDTH_LIMIT` |
 | `-order` | `UNCHAINED_ORDER` |
 | `-cache` | `UNCHAINED_CACHE` |
 
@@ -154,11 +157,27 @@ For a segment directory like `000001a3--c20ba54385--0/`, add `-route 000001a3--c
 
 Legacy timestamp IDs such as `2025-01-02--03-04-05` also work. Omit `-route` to receive all routes. Both `-files` lists still apply.
 
-With `-route`, the receiver exits successfully after a complete sender scan that includes at least one matching, allowed file. Already-synced files count. If nothing matches, the receiver keeps waiting. For an active route, later segments or files skipped due to locks or `-min-age` may require another run. Without `-route`, the receiver stays running. The sender skips unrelated segment directories before inspecting their contents.
+List routes without downloading files or creating a destination. The sender must be running and available for a scan. The list goes to stdout and includes only routes with files allowed by both peers. Counts include locked segments and recently modified files.
+
+```sh
+./build/unchained-client -mode receive -token-file ~/sync.token -list-routes -route-timeout 2m
+./build/unchained-client -mode receive -token-file ~/sync.token -dir ~/openpilot-backup \
+  -route 000001a3--c20ba54385 -route-timeout 1h -bandwidth-limit 10M
+```
+
+With `-route`, the receiver exits successfully when at least one allowed file matches, all matching files are synced, and the route snapshot is stable across the transfer. Already-synced files count. Locked segments, files newer than `-min-age`, missing routes, and selections with no permitted files cause the receiver to wait for another sender scan. Use a recurring sender (`-interval`) for automatic rechecks. Files recorded after the final scan need another run. Without `-route` or `-list-routes`, the receiver stays running.
+
+`-route-timeout` sets an overall deadline for listing or syncing a selected route, including connection and transfer time. The default is unlimited. On timeout the receiver exits with an error and retains partial files.
+
+## Progress and bandwidth
+
+Both peers log progress during longer transfers and report transferred files, skips, payload bytes, elapsed time and average throughput per scan. Resumed bytes already present count toward file progress, not transferred bytes.
+
+Set `-bandwidth-limit` on either peer in bytes per second. Integer suffixes `K`, `M`, and `G` use powers of 1024 (`10M` = 10 MiB/s). The sender applies the lower nonzero limit across all files in a session. Zero means unlimited. The cap covers file payload, not protocol overhead or retransmissions.
 
 ## Transfer priority and checksum cache
 
-Update both clients together: the v3 data channel starts with the receiver’s selection. The signaling server needs no changes. The sender streams file offers in priority order, waiting for the receiver to skip, resume, or request each file.
+Update both clients together: the v4 data channel starts with the receiver’s selection. The signaling server needs no changes. The sender streams file offers in priority order, waiting for the receiver to skip, resume, or request each file.
 
 - File type takes precedence across all routes: `qlog.zst`, `qcamera.ts`, `rlog.zst`, `fcamera.hevc`, `ecamera.hevc`, then `dcamera.hevc`.
 - Within each type, route IDs sort newest first by default. Use `-order oldest` to prioritize older routes. The receiver’s explicit `-order` overrides the sender’s setting. Segments within a route are sent in ascending numeric order.

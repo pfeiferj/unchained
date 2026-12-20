@@ -1,0 +1,73 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/time/rate"
+)
+
+type bandwidth int64
+
+func (b *bandwidth) String() string { return strconv.FormatInt(int64(*b), 10) }
+func (b *bandwidth) Set(value string) error {
+	value = strings.ToUpper(strings.TrimSpace(value))
+	factor := int64(1)
+	for i, suffix := range []string{"K", "M", "G"} {
+		if strings.HasSuffix(value, suffix) {
+			factor = 1 << (10 * (i + 1))
+			value = strings.TrimSuffix(value, suffix)
+			break
+		}
+	}
+	n, err := strconv.ParseUint(value, 10, 63)
+	if err != nil || n > uint64((1<<63-1)/factor) {
+		return fmt.Errorf("expected bytes per second, optionally suffixed K, M or G")
+	}
+	*b = bandwidth(int64(n) * factor)
+	return nil
+}
+
+func (l *link) limit(local, remote bandwidth) {
+	if local == 0 || (remote > 0 && remote < local) {
+		local = remote
+	}
+	if local > 0 {
+		l.limiter = rate.NewLimiter(rate.Limit(local), int(min(local, chunk)))
+	}
+}
+
+func (l *link) sendChunk(data []byte) error {
+	if l.limiter != nil {
+		if err := l.limiter.WaitN(l.ctx, len(data)); err != nil {
+			return err
+		}
+	}
+	return l.write(data)
+}
+
+type progress struct {
+	started, last   time.Time
+	bytes           int64
+	synced, skipped int
+}
+
+func (p *progress) report(path string, n int, total, left int64) {
+	p.bytes += int64(n)
+	if time.Since(p.last) < 2*time.Second {
+		return
+	}
+	p.last = time.Now()
+	log.Printf("%q %.1f%% (%d/%d bytes), %.2f MiB/s", path, 100*float64(total-left)/float64(total), total-left, total, p.speed())
+}
+
+func (p *progress) speed() float64 {
+	return float64(p.bytes) / (1 << 20) / time.Since(p.started).Seconds()
+}
+
+func (p *progress) summary() {
+	log.Printf("sync: %d transferred, %d skipped, %d payload bytes in %s (%.2f MiB/s)", p.synced, p.skipped, p.bytes, time.Since(p.started).Round(time.Millisecond), p.speed())
+}
