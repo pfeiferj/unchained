@@ -96,6 +96,49 @@ Copy `build/unchained-client-arm64` to a compatible Linux comma device. Unset `S
 
 The built-in STUN listener defaults to `:3478` on UDP. Open UDP 3478 in the firewall and point the STUN hostname directly at the server; an HTTPS-only proxy will not forward it. Rate-limit public UDP independently of HTTP. Use `-stun-listen=` to disable the listener or `-stun=` to disable discovery on a client. STUN helps discover public addresses but does not relay traffic. Restrictive firewalls or carrier NAT can prevent direct connections; there is no TURN fallback.
 
+## Integrating the sender into an openpilot fork
+
+Use openpilot's process manager to start the sender offroad and stop it when the device goes onroad. This example uses the [upstream process configuration](https://github.com/commaai/openpilot/blob/1b90e806774cb4e1e00b6621da6e5e890a5c3748/openpilot/system/manager/process_config.py) and sends only logs, not camera footage.
+
+### 1. Package the ARM64 client
+
+Run these commands from the unchained checkout on your development machine. Set `FORK` to the root of your openpilot checkout:
+
+```sh
+FORK=/path/to/your/openpilot-fork
+make comma
+install -Dm755 build/unchained-client-arm64 "$FORK/openpilot/system/unchained/unchained-client"
+```
+
+Include the executable in your fork's deployment or repeat the install step in its release build. The device doesn't need Go. If your fork uses `system/` instead of `openpilot/system/`, adjust both the install path and the working directory below to match the `loggerd` entry.
+
+### 2. Register the sender
+
+In `openpilot/system/manager/process_config.py`, add this entry **inside** the `procs` list:
+
+```python
+  NativeProcess(
+    "unchained", "openpilot/system/unchained",
+    ["./unchained-client", "-mode", "send", "-interval", "15m", "-files", "qlog.zst,rlog.zst"],
+    only_offroad, enabled=not PC,
+  ),
+```
+
+Keep a nonzero `-interval` so the process stays alive between scans. It reads `/data/media/0/realdata` and uses the default signaling and STUN services. To self-host, add `"-server", "https://sync.example.org", "-stun", "stun:sync.example.org:3478"` to the argument list and use the same endpoints on the receiver.
+
+### 3. Pair and verify
+
+Deploy the fork and restart the device while parked. Once offroad, check `pgrep -af unchained-client` on the device. On first startup the sender creates `/data/media/0/sync.token` unless `SYNC_TOKEN` is set. Never include this secret in your fork.
+
+On the receiving computer, replace `comma` with the device's SSH address:
+
+```sh
+scp comma:/data/media/0/sync.token ~/sync.token
+./build/unchained-client -mode receive -token-file ~/sync.token -dir ~/openpilot-backup
+```
+
+On an unmetered connection, look for `stored` messages on the receiver after the next scan. Only eligible files in the sender's list can be received.
+
 ## Selecting files
 
 Both modes accept `-files` with comma-separated exact filenames. Omit it to allow all six: `ecamera.hevc,fcamera.hevc,dcamera.hevc,qcamera.ts,qlog.zst,rlog.zst`. Unknown or empty entries are errors.
