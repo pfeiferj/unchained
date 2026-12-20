@@ -115,7 +115,9 @@ func (c config) watch(ctx context.Context, key ssh.PublicKey) ([]byte, error) {
 		if _, err := c.discovery(ctx, "reply", request, route[:]); err != nil {
 			return nil, err
 		}
-		return route[:], nil
+		// A still-live invitation can outlast pairing and a sender restart.
+		// Keep the private poll running until a receiver actually responds.
+		return c.relay(ctx, http.MethodGet, "ssh-first", route[:], nil)
 	}
 	return nil, ctx.Err()
 }
@@ -127,17 +129,8 @@ func (c config) discover(ctx context.Context) (ssh.PublicKey, []byte, bool, erro
 	case <-ctx.Done():
 		return nil, nil, false, ctx.Err()
 	}
-	key, wire, first, err := c.pollSSH(ctx)
-	<-p.listener
-	if err == nil && first {
-		attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		wire, err = c.relay(attempt, http.MethodGet, "ssh-first", wire, nil)
-		if err != nil && attempt.Err() != nil {
-			err = errIdle
-		}
-	}
-	return key, wire, first, err
+	defer func() { <-p.listener }()
+	return c.pollSSH(ctx)
 }
 
 func (c config) pollSSH(ctx context.Context) (ssh.PublicKey, []byte, bool, error) {

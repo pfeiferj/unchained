@@ -95,6 +95,36 @@ func TestSSHPairing(t *testing.T) {
 	}
 }
 
+func TestReconnectDuringPendingInvite(t *testing.T) {
+	s, r := pairingPeers(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	p := r.pairing
+	key := p.signer.PublicKey()
+	p.pin, p.secret = nil, s.pairing.credential(key)
+	var inbox [32]byte
+	rand.Read(inbox[:])
+	invite, err := signal.Invite(p.signer, inbox[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.discovery(ctx, "invite", signal.DiscoveryID(key.Marshal()), invite); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { _, err := s.authenticate(ctx, true); result <- err }()
+	// Leave the first-pairing route unanswered, as happens after a restart.
+	if _, err := r.discovery(ctx, "read", signal.DiscoveryID(invite), inbox[:]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.authenticate(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSSHTransfer(t *testing.T) {
 	s, r := pairingPeers(t)
 	s.dir, r.dir = t.TempDir(), t.TempDir()
