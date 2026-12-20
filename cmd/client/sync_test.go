@@ -167,6 +167,7 @@ func TestSync(t *testing.T) {
 			t.Fatalf("receiver returned %v, want %v", err, wantErr)
 		}
 	}
+	seedPartial(t, dst, payload[:12345])
 	checkRepeatSync(t, dst, payload, syncOnce)
 	route = "000001a3--c20ba54385"
 	wantErr = errIdle

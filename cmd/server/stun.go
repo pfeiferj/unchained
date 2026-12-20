@@ -2,11 +2,13 @@ package main
 
 import (
 	"net"
+	"time"
 
 	"github.com/pion/stun/v4"
 )
 
 func serveSTUN(conn net.PacketConn) error {
+	limiter := newIPLimiter(stunRateLimit, stunWindow)
 	var buf [2048]byte
 	for {
 		n, from, err := conn.ReadFrom(buf[:])
@@ -14,7 +16,7 @@ func serveSTUN(conn net.PacketConn) error {
 			return err
 		}
 		addr, ok := from.(*net.UDPAddr)
-		if !ok || n == len(buf) {
+		if !ok || n == len(buf) || !limiter.allow(stunIP(addr), time.Now()) {
 			continue
 		}
 		reply := bindingResponse(buf[:n], addr)

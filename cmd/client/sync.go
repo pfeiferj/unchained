@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -17,8 +16,8 @@ import (
 )
 
 const (
-	chunk       = 16 << 10
-	requestFile = "send"
+	chunk         = 16 << 10
+	partialSuffix = ".partial"
 )
 
 type header struct {
@@ -127,14 +126,10 @@ func (l *link) offerContents(f *os.File, path string, size int64) error {
 	if err != nil {
 		return err
 	}
-	switch string(reply) {
-	case "skip":
+	if string(reply) == "skip" {
 		return nil
-	case requestFile:
-		return l.sendFile(f, path, size)
-	default:
-		return fmt.Errorf("invalid reply for %q", path)
 	}
+	return l.sendRequested(f, path, size, reply)
 }
 
 func (l *link) sendFile(f *os.File, path string, size int64) error {
@@ -257,8 +252,8 @@ func (l *link) download(root *os.Root, name string, h header) error {
 	if err := root.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, ".sync-"+rand.Text())
-	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	tmp := name + partialSuffix
+	f, err := openPartial(root, tmp)
 	if err != nil {
 		return err
 	}
@@ -270,9 +265,6 @@ func (l *link) download(root *os.Root, name string, h header) error {
 		err = root.Rename(tmp, name)
 	}
 	if err != nil {
-		if cleanupErr := root.Remove(tmp); cleanupErr != nil {
-			log.Printf("remove temporary file: %v", cleanupErr)
-		}
 		return err
 	}
 	log.Printf("stored %q", h.Path)
@@ -280,12 +272,13 @@ func (l *link) download(root *os.Root, name string, h header) error {
 }
 
 func (l *link) writeContents(f *os.File, h header) error {
-	if err := l.write([]byte(requestFile)); err != nil {
+	hash := sha256.New()
+	offset, err := l.requestOffset(f, h.Size, hash)
+	if err != nil {
 		return err
 	}
-	hash := sha256.New()
 	out := io.MultiWriter(f, hash)
-	for left := h.Size; left > 0; {
+	for left := h.Size - offset; left > 0; {
 		data, err := l.read()
 		if err != nil {
 			return err

@@ -93,8 +93,6 @@ func main() {
 	log.Printf("%s: %s", *mode, c.dir)
 	if !send {
 		*interval = 5 * time.Second
-	} else if onComma() {
-		c.checkNetwork = checkNetwork
 	}
 	if err := c.run(send, *interval); err != nil {
 		log.Fatal(err)
@@ -104,6 +102,16 @@ func main() {
 func (c config) run(send bool, interval time.Duration) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	var monitor networkMonitor
+	if send && onComma() {
+		defer monitor.close()
+		monitor.probe = monitor.check
+		c.monitor = &monitor
+	}
+	return c.loop(ctx, send, interval)
+}
+
+func (c config) loop(ctx context.Context, send bool, interval time.Duration) error {
 	for {
 		err := c.session(ctx, send)
 		if ctx.Err() != nil {

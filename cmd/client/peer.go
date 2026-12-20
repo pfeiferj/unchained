@@ -20,7 +20,7 @@ import (
 )
 
 type config struct {
-	checkNetwork             func(context.Context) error
+	monitor                  *networkMonitor
 	server, token, stun, dir string
 	age                      time.Duration
 	files                    fileSet
@@ -124,11 +124,9 @@ func readSignal(body io.Reader) ([]byte, error) {
 }
 
 type link struct {
-	ctx          context.Context
-	dc           *webrtc.DataChannel
-	inbox        chan []byte
-	checkNetwork func(context.Context) error
-	nextCheck    time.Time
+	ctx   context.Context
+	dc    *webrtc.DataChannel
+	inbox chan []byte
 }
 
 func (l *link) read() ([]byte, error) {
@@ -154,29 +152,17 @@ func (l *link) write(data []byte) error {
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	if err := l.allowWrite(); err != nil {
+	if err := l.ctx.Err(); err != nil {
 		return err
 	}
 	return l.dc.Send(data)
 }
 
-func (l *link) allowWrite() error {
-	if l.checkNetwork != nil && !time.Now().Before(l.nextCheck) {
-		if err := l.checkNetwork(l.ctx); err != nil {
-			return err
-		}
-		l.nextCheck = time.Now().Add(time.Second)
-	}
-	return nil
-}
-
 func (c config) session(parent context.Context, send bool) error {
-	if send && c.checkNetwork != nil {
-		if err := c.checkNetwork(parent); err != nil {
-			return err
-		}
+	if !send || c.monitor == nil {
+		return c.connect(parent, send)
 	}
-	return c.connect(parent, send)
+	return c.monitor.guard(parent, func(ctx context.Context) error { return c.connect(ctx, true) })
 }
 
 func (c config) connect(parent context.Context, send bool) error {
@@ -230,7 +216,7 @@ func channelSetup(ctx context.Context, cancel context.CancelFunc, pc *webrtc.Pee
 		}
 	})
 	return func(dc *webrtc.DataChannel) {
-		if dc.Label() != "openpilot-sync-v1" {
+		if dc.Label() != "unchained-v2" {
 			cancel()
 			return
 		}
@@ -254,7 +240,7 @@ func channelSetup(ctx context.Context, cancel context.CancelFunc, pc *webrtc.Pee
 
 func describe(pc *webrtc.PeerConnection, setup func(*webrtc.DataChannel), send bool, remote webrtc.SessionDescription) (webrtc.SessionDescription, error) {
 	if send {
-		dc, err := pc.CreateDataChannel("openpilot-sync-v1", nil)
+		dc, err := pc.CreateDataChannel("unchained-v2", nil)
 		if err != nil {
 			return webrtc.SessionDescription{}, err
 		}
@@ -301,7 +287,6 @@ func (c config) transfer(ctx context.Context, ready <-chan *link, send bool) err
 	select {
 	case l := <-ready:
 		if send {
-			l.checkNetwork = c.checkNetwork
 			return l.upload(c)
 		}
 		return l.receive(c.dir, c.files, c.route)

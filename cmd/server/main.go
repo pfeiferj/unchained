@@ -27,7 +27,7 @@ func main() {
 		log.Printf("STUN on %s/udp", conn.LocalAddr())
 		go func() { log.Fatalf("STUN: %v", serveSTUN(conn)) }()
 	}
-	s := http.Server{Addr: *addr, Handler: signal.Handler(), ReadTimeout: 10 * time.Second, WriteTimeout: 55 * time.Second, IdleTimeout: 60 * time.Second}
+	s := http.Server{Addr: *addr, Handler: rateLimitedHandler(signal.Handler()), ReadTimeout: 10 * time.Second, WriteTimeout: 55 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Printf("signaling on %s", *addr)
 	log.Fatal(s.ListenAndServe())
 }
