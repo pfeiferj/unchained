@@ -9,6 +9,52 @@ make        # Build all three binaries in build/
 make test
 ```
 
+## Docker and environment variables
+
+`make docker` builds both images. Use `make docker-client` or `make docker-server` for just one. Both images run as non-root. The server listens on `:8080` in Docker; this example publishes it only to the host for local use or a reverse proxy:
+
+```sh
+docker run --rm -p 127.0.0.1:8080:8080 unchained-server
+```
+
+On Linux, host networking lets the client advertise host addresses for WebRTC and reach the local server. Run as your own UID to access bind mounts. For a receiver with a copied `sync.token`:
+
+```sh
+mkdir -p backup
+docker run --rm --network host --user "$(id -u):$(id -g)" \
+  -v "$PWD/backup:/data" -v "$PWD/sync.token:/sync.token:ro" \
+  -e UNCHAINED_MODE=receive -e UNCHAINED_DIR=/data \
+  -e UNCHAINED_TOKEN_FILE=/sync.token unchained-client
+```
+
+For a sender, mount the source read-only and persist the generated token separately:
+
+```sh
+mkdir -p pairing
+docker run --rm --network host --user "$(id -u):$(id -g)" \
+  -v "$PWD/sample:/data:ro" -v "$PWD/pairing:/pairing" \
+  -e UNCHAINED_MODE=send -e UNCHAINED_DIR=/data \
+  -e UNCHAINED_TOKEN_FILE=/pairing/sync.token -e UNCHAINED_INTERVAL=15m \
+  unchained-client
+```
+
+Copy `pairing/sync.token` securely to the receiver before starting it. For remote signaling, add `-e UNCHAINED_SERVER=https://sync.example.org` to both clients before the image name. See the networking notes below for STUN.
+
+Environment variables work in native binaries too. Explicit flags override environment values, which override defaults. Pass flags after the image name.
+
+| Flag | Environment variable |
+| --- | --- |
+| `-listen` (server only) | `UNCHAINED_LISTEN` |
+| `-mode` | `UNCHAINED_MODE` |
+| `-server` | `UNCHAINED_SERVER` |
+| `-stun` | `UNCHAINED_STUN` |
+| `-dir` | `UNCHAINED_DIR` |
+| `-min-age` | `UNCHAINED_MIN_AGE` |
+| `-interval` | `UNCHAINED_INTERVAL` |
+| `-token-file` | `UNCHAINED_TOKEN_FILE` |
+| `-files` | `UNCHAINED_FILES` |
+| `-route` | `UNCHAINED_ROUTE` |
+
 ## Try locally
 
 The sender creates a private 256-bit token file before connecting and reuses it on restart. The receiver only reads an existing copy. Keep both files outside the synced directories. Anyone with the token can impersonate either peer. An explicit `-token-file` overrides `SYNC_TOKEN`; otherwise a nonempty `SYNC_TOKEN` bypasses file pairing.

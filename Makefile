@@ -4,6 +4,12 @@ GO ?= go
 
 all: build comma
 
+.PHONY: docker docker-client docker-server
+docker: docker-client docker-server
+
+docker-client docker-server:
+	docker build --target $(@:docker-%=%) -t unchained-$(@:docker-%=%) .
+
 build: client server
 
 client server comma: | build/

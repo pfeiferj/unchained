@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"unchained/internal/flagenv"
 )
 
 const defaultFiles = "ecamera.hevc,fcamera.hevc,dcamera.hevc,qcamera.ts,qlog.zst,rlog.zst"
@@ -43,6 +45,9 @@ func main() {
 	files := flag.String("files", defaultFiles, "comma-separated filenames to send or receive")
 	flag.StringVar(&c.route, "route", "", "receive only this local route ID (without the --segment suffix)")
 	flag.Parse()
+	if err := flagenv.Apply(flag.CommandLine); err != nil {
+		log.Fatal(err)
+	}
 	if c.route != "" && (*mode != "receive" || strings.ContainsAny(c.route, `/\|`) || strings.TrimSpace(c.route) == "") {
 		log.Fatal("-route requires receive mode and a local route ID without a path or device prefix")
 	}
