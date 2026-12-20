@@ -1,3 +1,4 @@
+// Command server relays encrypted WebRTC signaling messages.
 package main
 
 import (

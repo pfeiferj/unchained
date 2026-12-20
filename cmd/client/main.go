@@ -1,3 +1,4 @@
+// Command client sends or receives openpilot backups.
 package main
 
 import (
@@ -33,6 +34,35 @@ func parseFiles(value string) (fileSet, error) {
 	return files, nil
 }
 
+const sendMode = "send"
+
+func validServer(server string) bool {
+	u, err := url.Parse(server)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	local := u.Hostname() == "127.0.0.1" || u.Hostname() == "::1" || u.Hostname() == "localhost"
+	return u.Scheme == "https" || (local && u.Scheme == "http")
+}
+
+func (c *config) prepareDir(mode string) {
+	switch mode {
+	case sendMode:
+		if c.dir == "" {
+			c.dir = "/data/media/0/realdata"
+		}
+	case "receive":
+		if c.dir == "" {
+			log.Fatal("specify a dedicated destination with -dir")
+		}
+		if err := os.MkdirAll(c.dir, 0o700); err != nil {
+			log.Fatal(err)
+		}
+	default:
+		log.Fatal("choose -mode send or -mode receive")
+	}
+}
+
 func main() {
 	var c config
 	mode := flag.String("mode", "", "send or receive")
@@ -48,80 +78,68 @@ func main() {
 	if err := flagenv.Apply(flag.CommandLine); err != nil {
 		log.Fatal(err)
 	}
-	if c.route != "" && (*mode != "receive" || strings.ContainsAny(c.route, `/\|`) || strings.TrimSpace(c.route) == "") {
-		log.Fatal("-route requires receive mode and a local route ID without a path or device prefix")
-	}
+	c.validate(*mode, *interval)
 	var err error
 	c.files, err = parseFiles(*files)
 	if err != nil {
 		log.Fatal(err)
 	}
+	c.prepareDir(*mode)
+	send := *mode == sendMode
+	c.token, err = loadToken(*tokenFile, send)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("%s: %s", *mode, c.dir)
+	if !send {
+		*interval = 5 * time.Second
+	}
+	if err := c.run(send, *interval); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func (c config) run(send bool, interval time.Duration) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	for {
+		err := c.session(ctx, send)
+		if ctx.Err() != nil {
+			return nil
+		}
+		switch {
+		case err == errIdle:
+			continue
+		case interval == 0:
+			return err
+		case err != nil:
+			log.Print(err)
+		case c.route != "":
+			log.Printf("route %s synced", c.route)
+			return nil
+		case !send:
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(interval):
+		}
+	}
+}
+
+func (c *config) validate(mode string, interval time.Duration) {
+	if c.route != "" && (mode != "receive" || strings.ContainsAny(c.route, `/\|`) || strings.TrimSpace(c.route) == "") {
+		log.Fatal("-route requires receive mode and a local route ID without a path or device prefix")
+	}
 	c.server = strings.TrimRight(c.server, "/")
-	u, err := url.Parse(c.server)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1" || u.Hostname() == "localhost"))) {
+	if !validServer(c.server) {
 		log.Fatal("use HTTPS for signaling outside localhost")
 	}
 	if c.stun != "" && !strings.HasPrefix(c.stun, "stun:") {
 		log.Fatal("expected stun:host:port")
 	}
-	if c.age < 0 || *interval < 0 {
+	if c.age < 0 || interval < 0 {
 		log.Fatal("durations cannot be negative")
-	}
-	send := *mode == "send"
-	switch *mode {
-	case "send":
-		if c.dir == "" {
-			c.dir = "/data/media/0/realdata"
-		}
-	case "receive":
-		if c.dir == "" {
-			log.Fatal("specify a dedicated destination with -dir")
-		}
-		if err = os.MkdirAll(c.dir, 0700); err != nil {
-			log.Fatal(err)
-		}
-	default:
-		log.Fatal("choose -mode send or -mode receive")
-	}
-	c.token, err = loadToken(*tokenFile, send)
-	if err != nil {
-		log.Fatal(err)
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	log.Printf("%s: %s", *mode, c.dir)
-	for ctx.Err() == nil {
-		err = c.session(ctx, send)
-		if ctx.Err() != nil {
-			return
-		}
-		if err == errIdle {
-			continue
-		}
-		if c.route != "" && err == nil {
-			log.Printf("route %s synced", c.route)
-			return
-		}
-		if send && *interval == 0 {
-			if err != nil {
-				log.Fatal(err)
-			}
-			return
-		}
-		delay := *interval
-		if err != nil {
-			log.Print(err)
-		}
-		if !send {
-			if err == nil {
-				continue
-			}
-			delay = 5 * time.Second
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(delay):
-		}
 	}
 }

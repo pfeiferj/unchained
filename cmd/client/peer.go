@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"time"
 
@@ -29,21 +30,32 @@ var httpClient = &http.Client{Timeout: 55 * time.Second, CheckRedirect: func(*ht
 
 var errIdle = errors.New("waiting for sender")
 
-// The receiver's random GCM nonce challenges the offer. The exact sealed
-// offer in turn challenges the answer. Neither SDP can be reused in a new run.
-func (c config) exchange(ctx context.Context, phase string, previous []byte, post bool, desc *webrtc.SessionDescription) ([]byte, error) {
+func closeLogged(resource io.Closer) {
+	if err := resource.Close(); err != nil {
+		log.Printf("close %T: %v", resource, err)
+	}
+}
+
+func (c config) phaseKeys(phase string, previous []byte) ([]byte, cipher.AEAD, error) {
 	salt := sha256.Sum256(previous)
 	material, err := hkdf.Key(sha256.New, []byte(c.token), salt[:], "openpilot-sync/v2/"+phase, 64)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// The public routing ID and the private encryption key use disjoint HKDF output.
 	room, key := material[:32], material[32:]
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	box, err := cipher.NewGCMWithRandomNonce(block)
+	return room, box, err
+}
+
+// The receiver's random GCM nonce challenges the offer. The exact sealed
+// offer in turn challenges the answer. Neither SDP can be reused in a new run.
+func (c config) exchange(ctx context.Context, phase string, previous []byte, post bool, desc *webrtc.SessionDescription) ([]byte, error) {
+	room, box, err := c.phaseKeys(phase, previous)
 	if err != nil {
 		return nil, err
 	}
@@ -60,30 +72,9 @@ func (c config) exchange(ctx context.Context, phase string, previous []byte, pos
 			return nil, fmt.Errorf("signaling message too large")
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("%s/v2/%x", c.server, room), bytes.NewReader(wire))
-	if err != nil {
-		return nil, err
-	}
-	res, err := httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	if post && res.StatusCode == 204 {
-		return wire, nil
-	}
-	if post && phase == "challenge" && res.StatusCode == 504 {
-		return nil, errIdle
-	}
-	if post || res.StatusCode != 200 {
-		return nil, fmt.Errorf("signaling %s: %s", phase, res.Status)
-	}
-	wire, err = io.ReadAll(io.LimitReader(res.Body, signal.Limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(wire) > signal.Limit {
-		return nil, fmt.Errorf("signaling message too large")
+	wire, err = c.relay(ctx, method, phase, room, wire)
+	if err != nil || post {
+		return wire, err
 	}
 	data, err := box.Open(nil, nil, wire, room)
 	if err != nil {
@@ -93,6 +84,40 @@ func (c config) exchange(ctx context.Context, phase string, previous []byte, pos
 		if err = json.Unmarshal(data, desc); err != nil {
 			return nil, err
 		}
+	}
+	return wire, nil
+}
+
+func (c config) relay(ctx context.Context, method, phase string, room, wire []byte) ([]byte, error) {
+	post := method == http.MethodPost
+	req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("%s/v2/%x", c.server, room), bytes.NewReader(wire))
+	if err != nil {
+		return nil, err
+	}
+	res, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer closeLogged(res.Body)
+	if post && res.StatusCode == http.StatusNoContent {
+		return wire, nil
+	}
+	if post && phase == "challenge" && res.StatusCode == http.StatusGatewayTimeout {
+		return nil, errIdle
+	}
+	if post || res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("signaling %s: %s", phase, res.Status)
+	}
+	return readSignal(res.Body)
+}
+
+func readSignal(body io.Reader) ([]byte, error) {
+	wire, err := io.ReadAll(io.LimitReader(body, signal.Limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(wire) > signal.Limit {
+		return nil, fmt.Errorf("signaling message too large")
 	}
 	return wire, nil
 }
@@ -150,16 +175,36 @@ func (c config) session(parent context.Context, send bool) error {
 	if err != nil {
 		return err
 	}
-	defer pc.Close()
+	defer closeLogged(pc)
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	ready := make(chan *link, 1)
+	setup := channelSetup(ctx, cancel, pc, ready)
+	local, err := describe(pc, setup, send, remote)
+	if err != nil {
+		return err
+	}
+	if err = gather(ctx, pc, local); err != nil {
+		return err
+	}
+	if send {
+		err = c.sendOffer(ctx, pc, challenge)
+	} else {
+		_, err = c.exchange(ctx, "answer", offer, true, pc.LocalDescription())
+	}
+	if err != nil {
+		return err
+	}
+	return c.transfer(ctx, ready, send)
+}
+
+func channelSetup(ctx context.Context, cancel context.CancelFunc, pc *webrtc.PeerConnection, ready chan<- *link) func(*webrtc.DataChannel) {
 	pc.OnConnectionStateChange(func(s webrtc.PeerConnectionState) {
 		if s == webrtc.PeerConnectionStateFailed || s == webrtc.PeerConnectionStateClosed {
 			cancel()
 		}
 	})
-	ready := make(chan *link, 1)
-	setup := func(dc *webrtc.DataChannel) {
+	return func(dc *webrtc.DataChannel) {
 		if dc.Label() != "openpilot-sync-v1" {
 			cancel()
 			return
@@ -180,54 +225,54 @@ func (c config) session(parent context.Context, send bool) error {
 			}
 		})
 	}
-	var local webrtc.SessionDescription
+}
+
+func describe(pc *webrtc.PeerConnection, setup func(*webrtc.DataChannel), send bool, remote webrtc.SessionDescription) (webrtc.SessionDescription, error) {
 	if send {
 		dc, err := pc.CreateDataChannel("openpilot-sync-v1", nil)
 		if err != nil {
-			return err
+			return webrtc.SessionDescription{}, err
 		}
 		setup(dc)
-		local, err = pc.CreateOffer(nil)
-		if err != nil {
-			return err
-		}
-	} else {
-		pc.OnDataChannel(setup)
-		if err = pc.SetRemoteDescription(remote); err != nil {
-			return err
-		}
-		local, err = pc.CreateAnswer(nil)
-		if err != nil {
-			return err
-		}
+		return pc.CreateOffer(nil)
 	}
+	pc.OnDataChannel(setup)
+	if err := pc.SetRemoteDescription(remote); err != nil {
+		return webrtc.SessionDescription{}, err
+	}
+	return pc.CreateAnswer(nil)
+}
+
+func gather(ctx context.Context, pc *webrtc.PeerConnection, local webrtc.SessionDescription) error {
 	// Include all ICE candidates in a single exchange instead of trickling them.
 	gathered := webrtc.GatheringCompletePromise(pc)
-	if err = pc.SetLocalDescription(local); err != nil {
+	if err := pc.SetLocalDescription(local); err != nil {
 		return err
 	}
 	select {
 	case <-gathered:
+		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-time.After(15 * time.Second):
 		return fmt.Errorf("ICE gathering timeout")
 	}
-	if send {
-		offer, err = c.exchange(ctx, "offer", challenge, true, pc.LocalDescription())
-		if err != nil {
-			return err
-		}
-		_, err = c.exchange(ctx, "answer", offer, false, &remote)
-		if err != nil {
-			return err
-		}
-		if err = pc.SetRemoteDescription(remote); err != nil {
-			return err
-		}
-	} else if _, err = c.exchange(ctx, "answer", offer, true, pc.LocalDescription()); err != nil {
+}
+
+func (c config) sendOffer(ctx context.Context, pc *webrtc.PeerConnection, challenge []byte) error {
+	var remote webrtc.SessionDescription
+	offer, err := c.exchange(ctx, "offer", challenge, true, pc.LocalDescription())
+	if err != nil {
 		return err
 	}
+	_, err = c.exchange(ctx, "answer", offer, false, &remote)
+	if err != nil {
+		return err
+	}
+	return pc.SetRemoteDescription(remote)
+}
+
+func (c config) transfer(ctx context.Context, ready <-chan *link, send bool) error {
 	select {
 	case l := <-ready:
 		if send {

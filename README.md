@@ -7,7 +7,10 @@ One-way backup from a comma device to a receiving computer using the same Go cli
 ```sh
 make        # Build all three binaries in build/
 make test
+make lint   # Check all packages using .golangci.yml
 ```
+
+For linting, install [golangci-lint v2](https://golangci-lint.run/docs/welcome/install/local/) on your PATH. Normal builds do not require it.
 
 ## Docker and environment variables
 

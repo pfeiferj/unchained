@@ -1,3 +1,4 @@
+// Package flagenv supplies environment defaults for command flags.
 package flagenv
 
 import (

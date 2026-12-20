@@ -1,6 +1,7 @@
 GO ?= go
+GOLANGCI_LINT ?= golangci-lint
 
-.PHONY: all build client server comma test race vet clean
+.PHONY: all build client server comma check test race vet lint format clean
 
 all: build comma
 
@@ -26,6 +27,8 @@ server:
 comma:
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -o build/unchained-client-arm64 ./cmd/client
 
+check: test race vet lint
+
 test:
 	$(GO) test ./...
 
@@ -34,6 +37,12 @@ race:
 
 vet:
 	$(GO) vet ./...
+
+lint:
+	$(GOLANGCI_LINT) run --config .golangci.yml ./...
+
+format:
+	$(GOLANGCI_LINT) fmt --config .golangci.yml ./...
 
 clean:
 	$(RM) build/unchained-client build/unchained-server build/unchained-client-arm64

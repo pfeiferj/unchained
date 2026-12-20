@@ -1,13 +1,16 @@
+// Package signal provides an ephemeral signaling relay.
 package signal
 
 import (
 	"encoding/hex"
 	"io"
+	"log"
 	"net/http"
 	"sync"
 	"time"
 )
 
+// Limit is the maximum signaling message size in bytes.
 const Limit = 64 << 10
 
 type room struct {
@@ -15,6 +18,7 @@ type room struct {
 	users    int
 }
 
+// Handler returns a relay with its own set of rooms.
 func Handler() http.Handler {
 	var mu sync.Mutex
 	rooms := make(map[string]*room)
@@ -24,14 +28,14 @@ func Handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		id := r.PathValue("id")
 		if _, err := hex.DecodeString(id); len(id) != 64 || err != nil {
-			http.Error(w, "invalid room", 400)
+			http.Error(w, "invalid room", http.StatusBadRequest)
 			return
 		}
 		select {
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
 		default:
-			http.Error(w, "busy", 503)
+			http.Error(w, "busy", http.StatusServiceUnavailable)
 			return
 		}
 		mu.Lock()
@@ -51,32 +55,42 @@ func Handler() http.Handler {
 			mu.Unlock()
 		}()
 
-		switch r.Method {
-		case http.MethodPost:
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, Limit))
-			if err != nil || len(body) == 0 {
-				http.Error(w, "invalid message", 400)
-				return
-			}
-			select {
-			case roomSlot.messages <- body:
-				w.WriteHeader(204)
-			case <-r.Context().Done():
-			case <-time.After(25 * time.Second):
-				http.Error(w, "timeout", 504)
-			}
-		case http.MethodGet:
-			select {
-			case body := <-roomSlot.messages:
-				w.Header().Set("Content-Type", "application/octet-stream")
-				w.Write(body)
-			case <-r.Context().Done():
-			case <-time.After(45 * time.Second):
-				http.Error(w, "timeout", 504)
-			}
-		default:
-			http.Error(w, "method not allowed", 405)
-		}
+		roomSlot.serve(w, r)
 	})
 	return mux
+}
+
+func (roomSlot *room) serve(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodPost:
+		roomSlot.post(w, r)
+	case http.MethodGet:
+		select {
+		case body := <-roomSlot.messages:
+			w.Header().Set("Content-Type", "application/octet-stream")
+			if _, err := w.Write(body); err != nil {
+				log.Printf("relay response: %v", err)
+			}
+		case <-r.Context().Done():
+		case <-time.After(45 * time.Second):
+			http.Error(w, "timeout", http.StatusGatewayTimeout)
+		}
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (roomSlot *room) post(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, Limit))
+	if err != nil || len(body) == 0 {
+		http.Error(w, "invalid message", http.StatusBadRequest)
+		return
+	}
+	select {
+	case roomSlot.messages <- body:
+		w.WriteHeader(http.StatusNoContent)
+	case <-r.Context().Done():
+	case <-time.After(25 * time.Second):
+		http.Error(w, "timeout", http.StatusGatewayTimeout)
+	}
 }
