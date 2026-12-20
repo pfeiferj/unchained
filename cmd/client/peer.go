@@ -296,6 +296,8 @@ func (c config) sendOffer(ctx context.Context, pc *webrtc.PeerConnection, challe
 func (c config) transfer(ctx context.Context, ready <-chan *link, send bool) error {
 	select {
 	case l := <-ready:
+		log.Print("peer connected")
+		defer log.Print("peer disconnected")
 		l.cache = c.cache
 		l.progress.started = time.Now()
 		l.progress.last = l.progress.started
