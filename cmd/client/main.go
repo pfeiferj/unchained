@@ -74,6 +74,8 @@ func main() {
 	var c config
 	var pairing pairingOptions
 	pairing.flags()
+	var trust trustOptions
+	trust.flags(&c)
 	mode := flag.String("mode", "", "send or receive")
 	flag.StringVar(&c.server, "server", "https://unchained.pfeifer.dev", "signaling URL")
 	flag.StringVar(&c.stun, "stun", "stun:unchained.pfeifer.dev:3478", "stun:host:port for NAT traversal (empty disables STUN)")
@@ -98,6 +100,17 @@ func main() {
 		version.Print("unchained-client")
 		return
 	}
+	if err := trust.open(&c); err != nil {
+		log.Fatal(err)
+	}
+	if trust.management() {
+		err := trust.manage(c.device, os.Stdout)
+		closeLogged(c.device.db)
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	var err error
 	c.files, err = parseFiles(*files)
 	if err != nil {
@@ -119,6 +132,7 @@ func main() {
 }
 
 func (c config) run(send bool, interval time.Duration, cacheFile string) error {
+	defer c.closeDevice()
 	if c.list {
 		cacheFile = ""
 		c.output = os.Stdout
@@ -213,6 +227,12 @@ func (c config) sessionLoop(ctx context.Context, send bool, interval time.Durati
 		if !c.waitForScan(ctx, interval) {
 			return nil
 		}
+	}
+}
+
+func (c config) closeDevice() {
+	if c.device != nil {
+		closeLogged(c.device.db)
 	}
 }
 

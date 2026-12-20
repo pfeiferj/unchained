@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const defaultTokenFile = "/data/media/0/sync.token"
+const defaultTokenFile = commaStateDir + "/sync.token"
 
 func loadToken(path string, send bool) (string, error) {
 	if path == "" {
@@ -18,7 +18,11 @@ func loadToken(path string, send bool) (string, error) {
 		if !send {
 			return "", fmt.Errorf("pass -token-file with a copy of the sender's token or set SYNC_TOKEN")
 		}
-		path = defaultTokenFile
+		var err error
+		path, err = defaultTokenPath()
+		if err != nil {
+			return "", err
+		}
 	}
 	data, err := os.ReadFile(path)
 	if err == nil {

@@ -19,11 +19,15 @@ type checksumCache struct {
 }
 
 func cachePath(dir string, send bool) (string, error) {
+	if onComma() {
+		path := filepath.Join(commaStateDir, "checksums.db")
+		if err := migrateLegacyFile(path, "/data/media/0/unchained.db"); err != nil {
+			return "", err
+		}
+		return path, nil
+	}
 	if !send {
 		return filepath.Join(dir, ".unchained.db"), nil
-	}
-	if onComma() {
-		return "/data/media/0/unchained.db", nil
 	}
 	base, err := os.UserCacheDir()
 	if err != nil {
@@ -45,8 +49,7 @@ func (c *config) initCache(name string, send bool) error {
 		c.cache, err = openCache(name, c.dir)
 	}
 	if err != nil && auto {
-		log.Printf("checksum cache unavailable, hashing files instead: %v", err)
-		return nil
+		return fmt.Errorf("checksum cache unavailable: %w", err)
 	}
 	return err
 }

@@ -18,7 +18,7 @@ func (c config) discovery(ctx context.Context, action, id string, body []byte) (
 	if err != nil {
 		return nil, err
 	}
-	res, err := httpClient.Do(req)
+	res, err := doSignal(req)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +164,7 @@ func (c config) pollSSH(ctx context.Context) (ssh.PublicKey, []byte, bool, error
 		results <- result{wire, true, err}
 	}()
 	go func() {
-		route := sshDigest("private", []byte(p.credential(key)))
+		route := c.privateRoute(p.credential(key))
 		wire, err := c.relay(poll, http.MethodGet, "ssh-private", route, nil)
 		results <- result{wire, false, err}
 	}()

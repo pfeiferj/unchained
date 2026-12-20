@@ -137,6 +137,7 @@ func checkRepeatSync(t *testing.T, dst string, payload []byte, syncOnce func()) 
 }
 
 func TestSync(t *testing.T) {
+	senderDevice, receiverDevice := testDevice(t), testDevice(t)
 	s := httptest.NewServer(signal.Handler())
 	defer s.Close()
 	src, dst := t.TempDir(), t.TempDir()
@@ -159,9 +160,9 @@ func TestSync(t *testing.T) {
 		t.Helper()
 		recv := make(chan error, 1)
 		go func() {
-			recv <- (config{server: s.URL, token: "test", dir: dst, cache: destinationCache, files: recvFiles, route: route}).session(ctx, false)
+			recv <- (config{device: receiverDevice, server: s.URL, token: "test", dir: dst, cache: destinationCache, files: recvFiles, route: route}).session(ctx, false)
 		}()
-		if err := (config{server: s.URL, token: "test", dir: src, cache: sourceCache, files: sendFiles}).session(ctx, true); err != nil {
+		if err := (config{device: senderDevice, server: s.URL, token: "test", dir: src, cache: sourceCache, files: sendFiles}).session(ctx, true); err != nil {
 			t.Fatal(err)
 		}
 		if err := <-recv; err != wantErr {

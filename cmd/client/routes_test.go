@@ -23,9 +23,9 @@ func TestRouteLifecycle(t *testing.T) {
 	const id = "000001a3--c20ba54385"
 	src, dst := t.TempDir(), t.TempDir()
 	files := fileSet{logName: true}
-	sender := config{server: server.URL, token: routeToken, files: files, dir: src}
+	sender := config{device: testDevice(t), server: server.URL, token: routeToken, files: files, dir: src}
 	var out bytes.Buffer
-	receiver := config{server: server.URL, token: routeToken, files: files, list: true, output: &out}
+	receiver := config{device: testDevice(t), server: server.URL, token: routeToken, files: files, list: true, output: &out}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	syncOnce := func(want error) {
@@ -95,7 +95,7 @@ func TestBandwidth(t *testing.T) {
 func TestRouteDeadline(t *testing.T) {
 	server := httptest.NewServer(signal.Handler())
 	defer server.Close()
-	c := config{list: true, server: server.URL, token: routeToken, routeTimeout: 50 * time.Millisecond}
+	c := config{device: testDevice(t), list: true, server: server.URL, token: routeToken, routeTimeout: 50 * time.Millisecond}
 	if err := c.run(false, time.Second, ""); err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatal(err)
 	}

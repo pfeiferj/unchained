@@ -21,6 +21,9 @@ import (
 )
 
 type config struct {
+	device                   *device
+	legacy                   bool
+	pairCredential           string
 	pairing                  *sshPairing
 	maxReceivers             int
 	sharedLimit              *rate.Limiter
@@ -49,7 +52,11 @@ func closeLogged(resource io.Closer) {
 
 func (c config) phaseKeys(phase string, previous []byte) ([]byte, cipher.AEAD, error) {
 	salt := sha256.Sum256(previous)
-	material, err := hkdf.Key(sha256.New, []byte(c.token), salt[:], "openpilot-sync/v2/"+phase, 64)
+	domain := "openpilot-sync/v4/"
+	if c.legacy {
+		domain = "openpilot-sync/v2/"
+	}
+	material, err := hkdf.Key(sha256.New, []byte(c.token), salt[:], domain+phase, 64)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -99,13 +106,24 @@ func (c config) exchange(ctx context.Context, phase string, previous []byte, pos
 	return wire, nil
 }
 
-func (c config) relay(ctx context.Context, method, phase string, room, wire []byte) ([]byte, error) {
-	post := method == http.MethodPost
-	req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("%s/v2/%x", c.server, room), bytes.NewReader(wire))
+func (c config) requestRoom(ctx context.Context, method string, room, wire []byte) (*http.Response, error) {
+	endpoint := c.server + "/v4/" + signal.RoomID(room)
+	if c.legacy {
+		endpoint = fmt.Sprintf("%s/v2/%x", c.server, room)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(wire))
 	if err != nil {
 		return nil, err
 	}
-	res, err := httpClient.Do(req)
+	if !c.legacy {
+		signal.SignRequest(req, room, wire)
+	}
+	return doSignal(req)
+}
+
+func (c config) relay(ctx context.Context, method, phase string, room, wire []byte) ([]byte, error) {
+	post := method == http.MethodPost
+	res, err := c.requestRoom(ctx, method, room, wire)
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +199,7 @@ func (c config) session(parent context.Context, send bool) error {
 
 func (c config) connect(parent context.Context, send bool) error {
 	var remote webrtc.SessionDescription
-	challenge, err := c.challenge(parent, send)
+	challenge, err := c.authenticate(parent, send)
 	if err != nil {
 		return err
 	}

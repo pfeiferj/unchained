@@ -61,7 +61,11 @@ func (o pairingOptions) setup(c *config, send bool, tokenFile string) error {
 
 func (p *sshPairing) initSender() error {
 	if p.path == "" {
-		p.path = "/data/media/0/unchained-ssh.secret"
+		var err error
+		p.path, err = defaultSSHStatePath()
+		if err != nil {
+			return err
+		}
 	}
 	if _, err := p.authorized(); err != nil {
 		return err
@@ -169,9 +173,21 @@ func (p *sshPairing) initReceiver(identity string) error {
 		return fmt.Errorf("read SSH key: %w", err)
 	}
 	if p.path == "" {
-		p.path = filepath.Join(home, ".local", "state", "unchained", "ssh.pair")
+		p.path, err = receiverPairPath(home)
+		if err != nil {
+			return err
+		}
 	}
 	return p.loadReceiver()
+}
+
+func receiverPairPath(home string) (string, error) {
+	old := filepath.Join(home, ".local", "state", "unchained", "ssh.pair")
+	if !onComma() {
+		return old, nil
+	}
+	path := filepath.Join(commaStateDir, "ssh.pair")
+	return path, migrateLegacyFile(path, old)
 }
 
 func readSigner(data []byte) (ssh.Signer, error) {

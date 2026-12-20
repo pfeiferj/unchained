@@ -30,8 +30,9 @@ func TestConcurrentReceivers(t *testing.T) {
 	src := t.TempDir()
 	payload := bytes.Repeat([]byte("data"), 1024)
 	writeSyncFixtures(t, src, payload)
-	base := config{server: relay.URL, token: t.Name()}
+	base := config{device: testDevice(t), server: relay.URL, token: t.Name()}
 	sender := config{
+		device:       testDevice(t),
 		server:       base.server,
 		token:        base.token,
 		dir:          src,

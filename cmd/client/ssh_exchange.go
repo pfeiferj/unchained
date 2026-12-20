@@ -72,7 +72,14 @@ func (c *config) requestSSH(ctx context.Context) ([]byte, error) {
 	if c.pairing.pin != nil {
 		return c.findSender(ctx)
 	}
-	return c.contact(ctx, sshDigest("private", []byte(c.pairing.secret)))
+	return c.contact(ctx, c.privateRoute(c.pairing.secret))
+}
+
+func (c config) privateRoute(secret string) []byte {
+	if c.legacy {
+		return sshDigest("private", []byte(secret))
+	}
+	return sshDigest("private-v4", []byte(secret))
 }
 
 func (c *config) contact(ctx context.Context, route []byte) ([]byte, error) {
@@ -115,7 +122,9 @@ func (c *config) contact(ctx context.Context, route []byte) ([]byte, error) {
 	if !hmac.Equal(response.Confirm, c.confirm(wire, response)) {
 		return nil, fmt.Errorf("sender authentication failed")
 	}
-	return c.proveSSH(ctx, sshDigest("session", append(wire, reply...)), state != nil)
+	proof, err := c.proveSSH(ctx, sshDigest("session", append(wire, reply...)), state != nil)
+	c.pairCredential = p.secret
+	return proof, err
 }
 
 func (c config) proveSSH(ctx context.Context, session []byte, first bool) ([]byte, error) {
@@ -196,6 +205,7 @@ func (c *config) answerGreeting(ctx context.Context, key ssh.PublicKey, wire []b
 	response := newGreeting()
 	var pin *string
 	c.token = p.credential(key)
+	c.pairCredential = c.token
 	if len(hello.Public) != 0 {
 		pin = p.current()
 		if pin == nil {

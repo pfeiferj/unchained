@@ -16,6 +16,7 @@ import (
 func main() {
 	addr := flag.String("listen", "127.0.0.1:8080", "HTTP listen address (use a TLS proxy for remote access)")
 	stunAddr := flag.String("stun-listen", ":3478", "UDP STUN listen address (empty disables STUN)")
+	legacy := flag.Bool("allow-legacy", true, "allow unauthenticated v2 signaling in a separate namespace")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 	if err := flagenv.Apply(flag.CommandLine, "server"); err != nil {
@@ -33,7 +34,7 @@ func main() {
 		log.Printf("STUN on %s/udp", conn.LocalAddr())
 		go func() { log.Fatalf("STUN: %v", serveSTUN(conn)) }()
 	}
-	s := http.Server{Addr: *addr, Handler: rateLimitedHandler(signal.Handler()), ReadTimeout: 10 * time.Second, WriteTimeout: 55 * time.Second, IdleTimeout: 60 * time.Second}
+	s := http.Server{Addr: *addr, Handler: rateLimitedHandler(signal.NewHandler(*legacy)), ReadTimeout: 10 * time.Second, WriteTimeout: 55 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Printf("signaling on %s", *addr)
 	log.Fatal(s.ListenAndServe())
 }

@@ -38,10 +38,11 @@ docker run --rm -p 127.0.0.1:8080:8080 -p 3478:3478/udp unchained-server
 On Linux, host networking lets the client advertise host addresses for WebRTC and reach the local server. Run as your own UID to access bind mounts. For a receiver with a copied `sync.token`:
 
 ```sh
-mkdir -p backup
+mkdir -p backup receiver-state
 docker run --rm --network host --user "$(id -u):$(id -g)" \
   -v "$PWD/backup:/data" -v "$PWD/sync.token:/sync.token:ro" \
   -e UNCHAINED_SERVER=http://127.0.0.1:8080 -e UNCHAINED_STUN=stun:127.0.0.1:3478 \
+  -v "$PWD/receiver-state:/state" -e UNCHAINED_STATE_DIR=/state \
   -e UNCHAINED_MODE=receive -e UNCHAINED_DIR=/data \
   -e UNCHAINED_TOKEN_FILE=/sync.token unchained-client
 ```
@@ -54,7 +55,7 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
   -v "$PWD/sample:/data:ro" -v "$PWD/pairing:/pairing" \
   -e UNCHAINED_SERVER=http://127.0.0.1:8080 -e UNCHAINED_STUN=stun:127.0.0.1:3478 \
   -e UNCHAINED_MODE=send -e UNCHAINED_DIR=/data \
-  -e UNCHAINED_CACHE=/pairing/checksums.db \
+  -e UNCHAINED_CACHE=/pairing/checksums.db -e UNCHAINED_STATE_DIR=/pairing \
   -e UNCHAINED_TOKEN_FILE=/pairing/sync.token -e UNCHAINED_INTERVAL=15m \
   unchained-client
 ```
@@ -125,11 +126,11 @@ Enter the **eight-digit PIN** printed by the sender when prompted. Keep the send
 
 - Both ends must use the same signaling service and `-pairing ssh`. Omit `-token-file`; SSH mode does not use `SYNC_TOKEN`. The default receiver key is `~/.ssh/id_ed25519`.
 - The sender reads `/data/params/d/GithubSshKeys` (override with `-ssh-authorized-keys`). It accepts plain OpenSSH public-key lines without options and rechecks authorization before each connection. Removing a key blocks new sessions, not established transfers.
-- **Upgrade both clients and the relay for SSH pairing.** Forward `/v3/discovery/` and `/v2/` to the same relay. Token-only clients continue to use `/v2/` unchanged.
+- **Upgrade the relay before both clients.** Forward `/v3/discovery/` and `/v4/` to the same relay. Token mode needs only `/v4/`.
 - A receiver signs a 30-second invitation. Multiple devices using the same GitHub key can read it without consuming it. Enter the PIN from the desired device. Each candidate gets a separate password-authenticated key exchange (PAKE); the receiver checks sender confirmation and the sender verifies a fresh SSH signature before WebRTC setup. If pairing times out, wait for the invitation to expire before retrying. Keep device clocks synchronized.
 - Reconnects use a private route derived from the saved device/key credential and require a new SSH signature, not a public invitation. Keep a separate receiver file for each device, e.g. `-pairing-file ~/.local/state/unchained/civic.pair` and `-pairing-file ~/.local/state/unchained/corolla.pair`.
 - Discovery is not anonymous. Observers who know the public key can see live invitations, and the relay sees connecting IPs. Unauthenticated responses are candidates only, not authenticated peers. Each invitation permits up to eight candidate attempts, with at most three replies per direct IP (including devices behind one NAT or proxy). Flooding or a malicious relay can still disrupt pairing. Secure the sender logs containing the PIN.
-- Private state defaults to `/data/media/0/unchained-ssh.secret` on the sender and `~/.local/state/unchained/ssh.pair` on the receiver. Keep these files outside synced directories. **Do not copy the sender secret.** Use `-pairing-file` to override the local path, with a separate receiver file per device and SSH key. To pair again, move the receiver file aside. Replacing the sender secret requires all receivers to pair again.
+- Private state defaults to `/data/media/0/unchained/unchained-ssh.secret` on the sender and `~/.local/state/unchained/ssh.pair` on the receiver. Keep these files outside synced directories. **Do not copy the sender secret.** Use `-pairing-file` to override the local path, with a separate receiver file per device and SSH key. To pair again, move the receiver file aside. Replacing the sender secret requires all receivers to pair again.
 
 ### Trigger pairing from an openpilot fork (Linux)
 
@@ -162,6 +163,22 @@ def pairing_pin():
 
 Wait for a fresh value after signaling. The Param contains exactly eight ASCII digits (preserve leading zeros) or `inactive`. A new signal replaces the PIN and wakes a sleeping sender without bypassing metered-network protection. Successful use, two-minute expiry and graceful shutdown reset the Param to `inactive` without deleting it. Hide the PIN if the sender exits: a crash may leave a stale value until restart.
 
+## Device identity and enrollment
+
+Both pairing modes default to authenticated v4 rooms with no automatic downgrade. Existing credentials still work. Upgrade the relay first and update both peers together. For migration only, `-legacy-signaling` explicitly uses v2 without device verification or revocation. The server isolates v2 rooms; disable them with `-allow-legacy=false` after migration.
+
+`-enrollment automatic` (default) trusts first contact with valid credentials, pins one sender per credential and permits multiple receivers. Use `-enrollment approval` on either side to require manual approval. An unknown peer is recorded as pending and cannot start WebRTC. Compare its full ID with the other machine's local ID over a trusted channel, approve locally, then reconnect.
+
+```sh
+unchained-client -list-peers
+unchained-client -approve-peer <pending-id>
+unchained-client -revoke-peer <trusted-id>
+```
+
+Revocation affects new sessions, not active transfers. It blocks the ID in existing records and requires approval for new identities on affected credentials. Revoke a former sender before approving its replacement. Rotate compromised credentials too: revocation alone does not prevent their use for signaling.
+
+`device.db` contains private identity and trust records. Keep it outside the sync tree and persist it across restarts. It defaults to `$XDG_STATE_HOME/unchained` (normally `~/.local/state/unchained`) or `/data/media/0/unchained` on comma. Use `-state-dir` consistently to override its directory. On comma, default `sync.token`, `unchained-ssh.secret`, receiver `ssh.pair` and `checksums.db` also live under `/data/media/0/unchained/`. Stop old clients before upgrading. Old default sender files move on first use without replacing existing destinations. Explicit paths and the PIN Param are unchanged.
+
 ## Try locally
 
 The sender creates a private 256-bit token file before connecting and reuses it on restart. The receiver only reads an existing copy. Keep both files outside the synced directories. Anyone with the token can impersonate either peer. An explicit `-token-file` overrides `SYNC_TOKEN`; otherwise a nonempty `SYNC_TOKEN` bypasses file pairing.
@@ -187,11 +204,11 @@ Each slot waits `-interval` after its session or signaling attempt ends. Slots a
 
 ## Connect across networks
 
-Run `./build/unchained-server` behind an HTTPS reverse proxy forwarding to `127.0.0.1:8080`. Allow GET and POST on `/v2/`, disable caching, and allow at least 60 seconds for long polling. Clients only allow plaintext HTTP on localhost. The server allows 60 signaling requests per minute and 8 concurrent signaling requests per IP (HTTP 429 above either limit). STUN drops packets over 120 per minute per IP. Limits use the socket peer, not forwarding headers: clients behind a reverse proxy share its quota. Also rate-limit individual clients at the proxy. Rooms are in memory, so use a single instance.
+Run `./build/unchained-server` behind an HTTPS reverse proxy forwarding to `127.0.0.1:8080`. Allow GET and POST on `/v4/`, POST on `/v3/discovery/` for SSH, and optionally `/v2/` for legacy clients. Forward `Unchained-*` headers, disable caching, and allow at least 60 seconds for long polling. Clients only allow plaintext HTTP on localhost. The server allows 60 signaling requests per minute and 8 concurrent signaling requests per IP (HTTP 429 above either limit). STUN drops packets over 120 per minute per IP. Limits use the socket peer, not forwarding headers: clients behind a reverse proxy share its quota. Also rate-limit individual clients at the proxy. Rooms are in memory, so use a single instance.
 
-Clients derive separate routing IDs and AES-GCM keys with HKDF-SHA256. The receiver posts a fresh encrypted challenge to the pair's stable room. The sealed challenge determines the offer room and key; the sealed offer determines the answer room and key. Replaying a challenge can disrupt setup, but stale SDP cannot complete a fresh handshake. The server can see room IDs, client IP addresses, timing and message sizes, and can block connections. It cannot read the SDP or forge authenticated messages without the pair secret.
+A v4 room address is an Ed25519 verification key. Requests sign the method, room, timestamp, nonce and payload digest. Synchronize clocks within one minute. Replay tracking resets on relay restart. After pairing, peers sign fresh X25519 keys and the session transcript before using the resulting session secret to protect SDP. The relay sees addresses, timing and message sizes and can still block traffic. Logs use per-process keyed aliases; direct IPs and normalized, untrusted forwarded IPs remain visible. Disable raw path and header logging at reverse proxies.
 
-Copy `build/unchained-client-arm64` to a compatible Linux comma device. Unset `SYNC_TOKEN` and start the comma command below first. It creates `/data/media/0/sync.token` with mode 0600. Copy it securely to the computer, e.g. `scp comma:/data/media/0/sync.token ~/sync.token` using your SSH alias. Never give the file to the server or commit it. Replace the example signaling URL and STUN address on both clients:
+Copy `build/unchained-client-arm64` to a compatible Linux comma device. Unset `SYNC_TOKEN` and start the comma command below first. It creates `/data/media/0/unchained/sync.token` with mode 0600. Copy it securely to the computer, e.g. `scp comma:/data/media/0/unchained/sync.token ~/sync.token` using your SSH alias. Never give the file to the server or commit it. Replace the example signaling URL and STUN address on both clients:
 
 ```sh
 # Remote computer
@@ -237,12 +254,12 @@ Keep a nonzero `-interval` so the process stays alive between scans. It reads `/
 
 ### 3. Pair and verify
 
-Deploy the fork and restart the device while parked. Once offroad, check `pgrep -af unchained-client` on the device. On first startup the sender creates `/data/media/0/sync.token` unless `SYNC_TOKEN` is set. Never include this secret in your fork.
+Deploy the fork and restart the device while parked. Once offroad, check `pgrep -af unchained-client` on the device. On first startup the sender creates `/data/media/0/unchained/sync.token` unless `SYNC_TOKEN` is set. Never include this secret in your fork.
 
 On the receiving computer, replace `comma` with the device's SSH address:
 
 ```sh
-scp comma:/data/media/0/sync.token ~/sync.token
+scp comma:/data/media/0/unchained/sync.token ~/sync.token
 ./build/unchained-client -mode receive -token-file ~/sync.token -dir ~/openpilot-backup
 ```
 
@@ -285,7 +302,7 @@ Update both clients together: the v4 data channel starts with the receiver’s s
 - File type takes precedence across all routes: `qlog.zst`, `qcamera.ts`, `rlog.zst`, `fcamera.hevc`, `ecamera.hevc`, then `dcamera.hevc`.
 - Within each type, route IDs sort newest first by default. Use `-order oldest` to prioritize older routes. The receiver’s explicit `-order` overrides the sender’s setting. Segments within a route are sent in ascending numeric order.
 - Each client keeps a local SQLite checksum cache. Entries match by absolute path, size, and modification time, plus device, inode, and change time on Linux. Entries older than 30 days are removed at startup. The receiver still checks that the destination exists and verifies every completed download with SHA-256.
-- `-cache auto` uses `/data/media/0/unchained.db` on a comma sender, `unchained/checksums.db` under the OS user cache directory on other senders, and `.unchained.db` in the receiver destination. If the automatic location is unavailable, the client logs a warning and continues without caching. Set `-cache /path/to/cache.db` to choose a writable location, or `-cache=` to force a fresh hash every scan. Cache files contain local paths and checksums; keep them private.
+- `-cache auto` uses `/data/media/0/unchained/checksums.db` on comma, `unchained/checksums.db` under the OS user cache directory on other senders, and `.unchained.db` in the receiver destination. If the automatic location is unavailable, the client logs a warning and continues without caching. Set `-cache /path/to/cache.db` to choose a writable location, or `-cache=` to force a fresh hash every scan. Cache files contain local paths and checksums; keep them private.
 
 ## Behavior
 

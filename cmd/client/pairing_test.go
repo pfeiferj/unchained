@@ -32,14 +32,14 @@ func pairingPeers(t *testing.T) (config, config) {
 	if err := os.WriteFile(keys, ssh.MarshalAuthorizedKey(signer.PublicKey()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sender := config{server: relay.URL}
+	sender := config{device: testDevice(t), server: relay.URL}
 	opts := pairingOptions{mode: "ssh", keys: keys, state: filepath.Join(dir, "root")}
 	if err := opts.setup(&sender, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	pin := *sender.pairing.current()
 	recv := &sshPairing{signer: signer, path: filepath.Join(dir, "receiver"), pin: &pin}
-	return sender, config{server: relay.URL, pairing: recv}
+	return sender, config{device: testDevice(t), server: relay.URL, pairing: recv}
 }
 
 func pairOnce(t *testing.T, sender, receiver config) {
@@ -50,10 +50,10 @@ func pairOnce(t *testing.T, sender, receiver config) {
 	var proof []byte
 	go func() {
 		var err error
-		proof, err = sender.challenge(ctx, true)
+		proof, err = sender.authenticate(ctx, true)
 		result <- err
 	}()
-	got, err := receiver.challenge(ctx, false)
+	got, err := receiver.authenticate(ctx, false)
 	if err != nil {
 		cancel()
 		t.Errorf("receiver: %v", err)

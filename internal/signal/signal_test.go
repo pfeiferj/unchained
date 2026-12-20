@@ -22,7 +22,9 @@ func TestRoomConnectionLog(t *testing.T) {
 	get := httptest.NewRequest("GET", "/v2/"+id, nil).WithContext(ctx)
 	get.RemoteAddr = "192.0.2.1:1234"
 	handler.ServeHTTP(httptest.NewRecorder(), get)
-	if !strings.HasSuffix(logs.String(), "room connection room="+id+" method=GET ip=192.0.2.1\n") {
+	_, rest, _ := strings.Cut(logs.String(), "room connection room=")
+	alias, _, _ := strings.Cut(rest, " ")
+	if len(alias) != 24 || strings.Contains(logs.String(), id) || !strings.HasSuffix(rest, " method=GET ip=192.0.2.1\n") {
 		t.Fatalf("unexpected direct log: %q", logs.String())
 	}
 
@@ -30,9 +32,9 @@ func TestRoomConnectionLog(t *testing.T) {
 	post := httptest.NewRequest("POST", "/v2/"+id, strings.NewReader("message")).WithContext(ctx)
 	post.RemoteAddr = "[::1]:1234"
 	post.Header.Add("X-Forwarded-For", "192.0.2.2")
-	post.Header.Add("X-Forwarded-For", "192.0.2.3")
+	post.Header.Add("X-Forwarded-For", "invalid, 192.0.2.3")
 	handler.ServeHTTP(httptest.NewRecorder(), post)
-	if !strings.HasSuffix(logs.String(), "room connection room="+id+" method=POST ip=::1 x-forwarded-for=\"192.0.2.2, 192.0.2.3\"\n") {
+	if !strings.HasSuffix(logs.String(), "room connection room="+alias+" method=POST ip=::1 x-forwarded-for=\"192.0.2.2, 192.0.2.3\"\n") {
 		t.Fatalf("unexpected proxied log: %q", logs.String())
 	}
 
