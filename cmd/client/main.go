@@ -72,6 +72,8 @@ func (c *config) prepareDir(mode string) {
 
 func main() {
 	var c config
+	var pairing pairingOptions
+	pairing.flags()
 	mode := flag.String("mode", "", "send or receive")
 	flag.StringVar(&c.server, "server", "https://unchained.pfeifer.dev", "signaling URL")
 	flag.StringVar(&c.stun, "stun", "stun:unchained.pfeifer.dev:3478", "stun:host:port for NAT traversal (empty disables STUN)")
@@ -104,8 +106,7 @@ func main() {
 	c.validate(*mode, *interval)
 	c.prepareDir(*mode)
 	send := *mode == sendMode
-	c.token, err = loadToken(*tokenFile, send)
-	if err != nil {
+	if err := pairing.setup(&c, send, *tokenFile); err != nil {
 		log.Fatal(err)
 	}
 	log.Printf("%s: %s", *mode, c.dir)
@@ -140,6 +141,13 @@ func (c config) run(send bool, interval time.Duration, cacheFile string) error {
 		timed, cancel := context.WithTimeout(ctx, c.routeTimeout)
 		defer cancel()
 		ctx = timed
+	}
+	if c.managedPIN() {
+		cleanup, err := c.pairing.listenPIN()
+		if err != nil {
+			return err
+		}
+		defer cleanup()
 	}
 	err := c.loop(ctx, send, interval)
 	if ctx.Err() == context.DeadlineExceeded {
@@ -179,6 +187,10 @@ func (c config) loop(ctx context.Context, send bool, interval time.Duration) err
 	return nil
 }
 
+func (c config) stopAfterAttempt(send bool, interval time.Duration) bool {
+	return interval == 0 || (!send && c.pairing != nil && c.pairing.pin != nil)
+}
+
 func (c config) sessionLoop(ctx context.Context, send bool, interval time.Duration) error {
 	for {
 		err := c.session(ctx, send)
@@ -188,7 +200,7 @@ func (c config) sessionLoop(ctx context.Context, send bool, interval time.Durati
 		switch {
 		case err == errIdle:
 			continue
-		case interval == 0:
+		case c.stopAfterAttempt(send, interval):
 			return err
 		case err != nil:
 			log.Print(err)
@@ -198,12 +210,24 @@ func (c config) sessionLoop(ctx context.Context, send bool, interval time.Durati
 		case !send:
 			continue
 		}
-		select {
-		case <-ctx.Done():
+		if !c.waitForScan(ctx, interval) {
 			return nil
-		case <-time.After(interval):
 		}
 	}
+}
+
+func (c config) managedPIN() bool {
+	return c.pairing != nil && c.pairing.pinDir != ""
+}
+
+func (c config) waitForScan(ctx context.Context, interval time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-c.pinWake():
+	case <-time.After(interval):
+	}
+	return true
 }
 
 func (c *config) validate(mode string, interval time.Duration) {

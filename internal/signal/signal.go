@@ -26,6 +26,7 @@ func Handler() http.Handler {
 	rooms := make(map[string]*room)
 	slots := make(chan struct{}, 1024)
 	mux := http.NewServeMux()
+	registerDiscovery(mux)
 	mux.HandleFunc("/v2/{id}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		id := r.PathValue("id")

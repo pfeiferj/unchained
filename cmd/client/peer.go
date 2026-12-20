@@ -21,6 +21,7 @@ import (
 )
 
 type config struct {
+	pairing                  *sshPairing
 	maxReceivers             int
 	sharedLimit              *rate.Limiter
 	list                     bool
@@ -64,7 +65,7 @@ func (c config) phaseKeys(phase string, previous []byte) ([]byte, cipher.AEAD, e
 
 // The receiver's random GCM nonce challenges the offer. The exact sealed
 // offer in turn challenges the answer. Neither SDP can be reused in a new run.
-func (c config) exchange(ctx context.Context, phase string, previous []byte, post bool, desc *webrtc.SessionDescription) ([]byte, error) {
+func (c config) exchange(ctx context.Context, phase string, previous []byte, post bool, desc any) ([]byte, error) {
 	room, box, err := c.phaseKeys(phase, previous)
 	if err != nil {
 		return nil, err
@@ -180,7 +181,7 @@ func (c config) session(parent context.Context, send bool) error {
 
 func (c config) connect(parent context.Context, send bool) error {
 	var remote webrtc.SessionDescription
-	challenge, err := c.exchange(parent, "challenge", nil, !send, nil)
+	challenge, err := c.challenge(parent, send)
 	if err != nil {
 		return err
 	}

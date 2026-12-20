@@ -75,6 +75,11 @@ Environment variables work in native binaries too. Explicit flags override envir
 | `-min-age` | `UNCHAINED_MIN_AGE` |
 | `-interval` | `UNCHAINED_INTERVAL` |
 | `-max-receivers` | `UNCHAINED_MAX_RECEIVERS` |
+| `-pairing` | `UNCHAINED_PAIRING` |
+| `-ssh-key` | `UNCHAINED_SSH_KEY` |
+| `-ssh-authorized-keys` | `UNCHAINED_SSH_AUTHORIZED_KEYS` |
+| `-pairing-file` | `UNCHAINED_PAIRING_FILE` |
+| `-pairing-pin-param` | `UNCHAINED_PAIRING_PIN_PARAM` |
 | `-token-file` | `UNCHAINED_TOKEN_FILE` |
 | `-files` | `UNCHAINED_FILES` |
 | `-route` | `UNCHAINED_ROUTE` |
@@ -101,6 +106,61 @@ files=qlog.zst,rlog.zst
 Run `unchained-client -interval 5m` to override just the interval for one run. For `server.conf`, use server flags such as `listen=127.0.0.1:8080`.
 
 Use one `name=value` per line without leading dashes or quotes. Values use CLI syntax; `stun=` sets an empty string. Blank lines and full-line `#` comments are ignored. Paths are literal, so use absolute paths instead of `~` or `$HOME`.
+
+## SSH pairing (optional)
+
+Token pairing remains the default. To use SSH instead, configure openpilot to download your GitHub SSH public keys, then start the sender on the comma device:
+
+```sh
+./unchained-client-arm64 -mode send -pairing ssh -interval 15m
+```
+
+On the receiving computer, use the matching private key:
+
+```sh
+./unchained-client -mode receive -pairing ssh -ssh-key ~/.ssh/id_ed25519 -dir ~/backups
+```
+
+Enter the **eight-digit PIN** printed by the sender when prompted. Keep the sender's logs private. The PIN changes on every sender start and immediately after a successful pairing. Use the new PIN for each additional receiver. Rerun the same receiver command to reconnect without a PIN. Encrypted private keys still require their passphrase at startup. No SSH daemon or direct device address is required.
+
+- Both ends must use the same signaling service and `-pairing ssh`. Omit `-token-file`; SSH mode does not use `SYNC_TOKEN`. The default receiver key is `~/.ssh/id_ed25519`.
+- The sender reads `/data/params/d/GithubSshKeys` (override with `-ssh-authorized-keys`). It accepts plain OpenSSH public-key lines without options and rechecks authorization before each connection. Removing a key blocks new sessions, not established transfers.
+- **Upgrade both clients and the relay for SSH pairing.** Forward `/v3/discovery/` and `/v2/` to the same relay. Token-only clients continue to use `/v2/` unchanged.
+- A receiver signs a 30-second invitation. Multiple devices using the same GitHub key can read it without consuming it. Enter the PIN from the desired device. Each candidate gets a separate password-authenticated key exchange (PAKE); the receiver checks sender confirmation and the sender verifies a fresh SSH signature before WebRTC setup. If pairing times out, wait for the invitation to expire before retrying. Keep device clocks synchronized.
+- Reconnects use a private route derived from the saved device/key credential and require a new SSH signature, not a public invitation. Keep a separate receiver file for each device, e.g. `-pairing-file ~/.local/state/unchained/civic.pair` and `-pairing-file ~/.local/state/unchained/corolla.pair`.
+- Discovery is not anonymous. Observers who know the public key can see live invitations, and the relay sees connecting IPs. Unauthenticated responses are candidates only, not authenticated peers. Each invitation permits up to eight candidate attempts, with at most three replies per direct IP (including devices behind one NAT or proxy). Flooding or a malicious relay can still disrupt pairing. Secure the sender logs containing the PIN.
+- Private state defaults to `/data/media/0/unchained-ssh.secret` on the sender and `~/.local/state/unchained/ssh.pair` on the receiver. Keep these files outside synced directories. **Do not copy the sender secret.** Use `-pairing-file` to override the local path, with a separate receiver file per device and SSH key. To pair again, move the receiver file aside. Replacing the sender secret requires all receivers to pair again.
+
+### Trigger pairing from an openpilot fork (Linux)
+
+Register `UnchainedPairingPin` as a string Param in the fork (exclude it from logging and backups). Start the recurring SSH sender as the same user as the UI:
+
+```sh
+./unchained-client-arm64 -mode send -pairing ssh -interval 15m \
+  -pairing-pin-param
+```
+
+This disables PIN logging and closes first-time pairing until the sender receives `SIGUSR1`. Already paired receivers can still reconnect. The sender writes `inactive` to `/data/params/d/UnchainedPairingPin` on startup. Use the live sender PID from your process manager, not a process-name match.
+
+```python
+import os
+import signal
+from openpilot.common.params import Params
+
+params = Params()
+
+# On Pair button press, after sender startup:
+os.kill(sender_pid, signal.SIGUSR1)
+
+# Call from a UI timer. Hide the PIN if inactive or unavailable.
+def pairing_pin():
+    pin = params.get('UnchainedPairingPin')
+    if isinstance(pin, bytes):
+        pin = pin.decode('ascii')
+    return pin if pin and len(pin) == 8 and pin.isdigit() else None
+```
+
+Wait for a fresh value after signaling. The Param contains exactly eight ASCII digits (preserve leading zeros) or `inactive`. A new signal replaces the PIN and wakes a sleeping sender without bypassing metered-network protection. Successful use, two-minute expiry and graceful shutdown reset the Param to `inactive` without deleting it. Hide the PIN if the sender exits: a crash may leave a stale value until restart.
 
 ## Try locally
 

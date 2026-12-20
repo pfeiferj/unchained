@@ -44,16 +44,17 @@ func createToken(path string) (string, error) {
 		return "", err
 	}
 	token := hex.EncodeToString(secret[:])
+	return token, saveSecret(path, token)
+}
+
+func saveSecret(path, token string) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if _, err = f.WriteString(token + "\n"); err != nil {
 		_ = f.Close()
-		return "", err
+		return err
 	}
-	if err = f.Close(); err != nil {
-		return "", err
-	}
-	return token, nil
+	return f.Close()
 }
