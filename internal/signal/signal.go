@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -60,11 +62,25 @@ func Handler() http.Handler {
 	return mux
 }
 
+func logRoomConnection(r *http.Request) {
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		ip = r.RemoteAddr
+	}
+	forwarded := strings.Join(r.Header.Values("X-Forwarded-For"), ", ")
+	if forwarded != "" {
+		log.Printf("room connection room=%s method=%s ip=%s x-forwarded-for=%q", r.PathValue("id"), r.Method, ip, forwarded)
+		return
+	}
+	log.Printf("room connection room=%s method=%s ip=%s", r.PathValue("id"), r.Method, ip)
+}
+
 func (roomSlot *room) serve(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
 		roomSlot.post(w, r)
 	case http.MethodGet:
+		logRoomConnection(r)
 		select {
 		case body := <-roomSlot.messages:
 			w.Header().Set("Content-Type", "application/octet-stream")
@@ -86,6 +102,7 @@ func (roomSlot *room) post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid message", http.StatusBadRequest)
 		return
 	}
+	logRoomConnection(r)
 	select {
 	case roomSlot.messages <- body:
 		w.WriteHeader(http.StatusNoContent)
