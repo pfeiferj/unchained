@@ -1,0 +1,103 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"unchained/internal/signal"
+)
+
+func TestConcurrentReceivers(t *testing.T) {
+	relay := httptest.NewServer(signal.Handler())
+	defer relay.Close()
+	src := t.TempDir()
+	payload := bytes.Repeat([]byte("data"), 1024)
+	writeSyncFixtures(t, src, payload)
+	base := config{server: relay.URL, token: "test"}
+	sender := base
+	sender.dir = src
+	sender.files = fileSet{"fcamera.hevc": true, "rlog.zst": true}
+	sender.cache = testCache(t, src)
+	sender.maxReceivers = 3
+	sender.bandwidth = 1 << 20
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- sender.loop(ctx, true, time.Hour) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+
+	// Keep two slots busy long enough to observe real overlapping transfers.
+	startSlow := func() (context.CancelFunc, <-chan error) {
+		recv := base
+		recv.dir = t.TempDir()
+		recv.files = fileSet{"fcamera.hevc": true}
+		recv.bandwidth = 1
+		active, stop := context.WithCancel(ctx)
+		result := make(chan error, 1)
+		go func() {
+			defer close(result)
+			result <- recv.session(active, false)
+		}()
+		path := filepath.Join(recv.dir, "segment", "fcamera.hevc"+partialSuffix)
+		for {
+			if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+				return stop, result
+			}
+			select {
+			case err := <-result:
+				stop()
+				t.Fatalf("slow receiver ended early: %v", err)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	stopFirst, first := startSlow()
+	defer func() { stopFirst(); <-first }()
+	stopSecond, second := startSlow()
+	defer func() { stopSecond(); <-second }()
+	stopFirst()
+	<-first
+
+	// The first slot is cooling down for an hour; the third must still work.
+	fast := base
+	fast.dir = t.TempDir()
+	fast.files = fileSet{"rlog.zst": true}
+	if err := fast.session(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(fast.dir, "segment", "rlog.zst"))
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("third receiver got %d bytes: %v", len(got), err)
+	}
+	select {
+	case err := <-second:
+		stopSecond()
+		t.Fatalf("unrelated receiver disconnected: %v", err)
+	default:
+	}
+}
+
+func TestSharedPayloadLimit(t *testing.T) {
+	shared := payloadLimiter(100)
+	for _, remote := range []bandwidth{0, 200} {
+		l := link{sharedLimit: shared}
+		l.limit(100, remote)
+		if l.limiter != shared {
+			t.Fatal("sender budget not shared")
+		}
+	}
+	l := link{sharedLimit: shared}
+	l.limit(100, 20)
+	if l.limiter.Burst() != 20 || l.sharedLimit != shared {
+		t.Fatal("expected both receiver and aggregate limits")
+	}
+}

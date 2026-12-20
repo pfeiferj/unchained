@@ -21,6 +21,8 @@ import (
 )
 
 type config struct {
+	maxReceivers             int
+	sharedLimit              *rate.Limiter
 	list                     bool
 	routeTimeout             time.Duration
 	bandwidth                bandwidth
@@ -131,12 +133,13 @@ func readSignal(body io.Reader) ([]byte, error) {
 }
 
 type link struct {
-	limiter  *rate.Limiter
-	progress progress
-	cache    *checksumCache
-	ctx      context.Context
-	dc       *webrtc.DataChannel
-	inbox    chan []byte
+	sharedLimit *rate.Limiter
+	limiter     *rate.Limiter
+	progress    progress
+	cache       *checksumCache
+	ctx         context.Context
+	dc          *webrtc.DataChannel
+	inbox       chan []byte
 }
 
 func (l *link) read() ([]byte, error) {
@@ -302,6 +305,7 @@ func (c config) transfer(ctx context.Context, ready <-chan *link, send bool) err
 		l.progress.started = time.Now()
 		l.progress.last = l.progress.started
 		if send {
+			l.sharedLimit = c.sharedLimit
 			return l.upload(c)
 		}
 		return l.receive(c)

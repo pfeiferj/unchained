@@ -31,18 +31,31 @@ func (b *bandwidth) Set(value string) error {
 	return nil
 }
 
+func payloadLimiter(b bandwidth) *rate.Limiter {
+	if b <= 0 {
+		return nil
+	}
+	return rate.NewLimiter(rate.Limit(b), int(min(b, chunk)))
+}
+
 func (l *link) limit(local, remote bandwidth) {
 	if local == 0 || (remote > 0 && remote < local) {
-		local = remote
-	}
-	if local > 0 {
-		l.limiter = rate.NewLimiter(rate.Limit(local), int(min(local, chunk)))
+		l.limiter = payloadLimiter(remote)
+	} else if l.sharedLimit != nil {
+		l.limiter = l.sharedLimit
+	} else {
+		l.limiter = payloadLimiter(local)
 	}
 }
 
 func (l *link) sendChunk(data []byte) error {
 	if l.limiter != nil {
 		if err := l.limiter.WaitN(l.ctx, len(data)); err != nil {
+			return err
+		}
+	}
+	if l.sharedLimit != nil && l.sharedLimit != l.limiter {
+		if err := l.sharedLimit.WaitN(l.ctx, len(data)); err != nil {
 			return err
 		}
 	}

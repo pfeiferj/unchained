@@ -74,6 +74,7 @@ Environment variables work in native binaries too. Explicit flags override envir
 | `-dir` | `UNCHAINED_DIR` |
 | `-min-age` | `UNCHAINED_MIN_AGE` |
 | `-interval` | `UNCHAINED_INTERVAL` |
+| `-max-receivers` | `UNCHAINED_MAX_RECEIVERS` |
 | `-token-file` | `UNCHAINED_TOKEN_FILE` |
 | `-files` | `UNCHAINED_FILES` |
 | `-route` | `UNCHAINED_ROUTE` |
@@ -97,6 +98,14 @@ mkdir -p sample && echo hello > sample/qlog.zst
 ```
 
 The receiver stays running. Repeat the sender command to skip identical files. Keep the destination separate from the source.
+
+### Multiple receivers
+
+With a nonzero `-interval`, one sender can serve **three receivers concurrently** by default. Set `-max-receivers` from 1 to 8 on the sender; use 1 for serial operation. A one-shot sender still serves just one session.
+
+Copy the same `sync.token` securely to each trusted receiver. Use a separate destination for each. Receivers can choose different routes, files, and ordering within the sender's allowed files. They share the sender's checksum cache, not download progress. A disconnect affects only that session; a metered network pauses all sessions on a comma device.
+
+Each slot waits `-interval` after its session or signaling attempt ends. Slots are not reserved for specific devices: a receiver that reconnects immediately can use another available slot before the interval elapses.
 
 ## Connect across networks
 
@@ -189,7 +198,7 @@ With `-route`, the receiver exits successfully when at least one allowed file ma
 
 Both peers log progress during longer transfers and report transferred files, skips, payload bytes, elapsed time and average throughput per scan. Resumed bytes already present count toward file progress, not transferred bytes.
 
-Set `-bandwidth-limit` on either peer in bytes per second. Integer suffixes `K`, `M`, and `G` use powers of 1024 (`10M` = 10 MiB/s). The sender applies the lower nonzero limit across all files in a session. Zero means unlimited. The cap covers file payload, not protocol overhead or retransmissions.
+Set `-bandwidth-limit` on either peer in bytes per second. Integer suffixes `K`, `M`, and `G` use powers of 1024 (`10M` = 10 MiB/s). The sender's limit is shared across concurrent uploads. Each receiver can further limit its own session. Zero means unlimited. The cap covers file payload, not protocol overhead or retransmissions.
 
 ## Transfer priority and checksum cache
 

@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -76,7 +77,8 @@ func main() {
 	flag.StringVar(&c.stun, "stun", "stun:unchained.pfeifer.dev:3478", "stun:host:port for NAT traversal (empty disables STUN)")
 	flag.StringVar(&c.dir, "dir", "", "source (default /data/media/0/realdata) or required destination")
 	flag.DurationVar(&c.age, "min-age", 2*time.Minute, "ignore recently modified source files")
-	interval := flag.Duration("interval", 0, "delay between sender scans (zero sends once)")
+	interval := flag.Duration("interval", 0, "delay between scans per sender slot (zero sends once)")
+	flag.IntVar(&c.maxReceivers, "max-receivers", 3, "concurrent receiver slots for recurring senders (1-8)")
 	tokenFile := flag.String("token-file", "", "pairing token file (overrides SYNC_TOKEN; sender creates it, default "+defaultTokenFile+")")
 	files := flag.String("files", defaultFiles, "comma-separated filenames to send or receive")
 	flag.StringVar(&c.route, "route", "", "receive only this local route ID (without the --segment suffix)")
@@ -147,6 +149,33 @@ func (c config) run(send bool, interval time.Duration, cacheFile string) error {
 }
 
 func (c config) loop(ctx context.Context, send bool, interval time.Duration) error {
+	if !send || interval == 0 || c.maxReceivers <= 1 {
+		return c.sessionLoop(ctx, send, interval)
+	}
+	// One monitor owns the D-Bus connection and cancels all workers together.
+	monitor := c.monitor
+	c.monitor = nil
+	c.sharedLimit = payloadLimiter(c.bandwidth)
+	run := func(active context.Context) error {
+		var workers sync.WaitGroup
+		for range c.maxReceivers {
+			workers.Go(func() { c.sessionLoop(active, true, interval) })
+		}
+		workers.Wait()
+		return nil
+	}
+	if monitor == nil {
+		return run(ctx)
+	}
+	for ctx.Err() == nil {
+		if err := monitor.guard(ctx, run); err != errIdle && ctx.Err() == nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c config) sessionLoop(ctx context.Context, send bool, interval time.Duration) error {
 	for {
 		err := c.session(ctx, send)
 		if ctx.Err() != nil {
@@ -178,6 +207,9 @@ func (c *config) validate(mode string, interval time.Duration) {
 		log.Fatal(err)
 	}
 	c.validateListing(mode)
+	if c.maxReceivers < 1 || c.maxReceivers > 8 {
+		log.Fatal("-max-receivers must be between 1 and 8")
+	}
 	if c.route != "" && mode != receiveMode {
 		log.Fatal("-route requires receive mode and a local route ID without a path or device prefix")
 	}
