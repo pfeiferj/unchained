@@ -39,6 +39,7 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
   -v "$PWD/sample:/data:ro" -v "$PWD/pairing:/pairing" \
   -e UNCHAINED_SERVER=http://127.0.0.1:8080 -e UNCHAINED_STUN=stun:127.0.0.1:3478 \
   -e UNCHAINED_MODE=send -e UNCHAINED_DIR=/data \
+  -e UNCHAINED_CACHE=/pairing/checksums.db \
   -e UNCHAINED_TOKEN_FILE=/pairing/sync.token -e UNCHAINED_INTERVAL=15m \
   unchained-client
 ```
@@ -60,6 +61,8 @@ Environment variables work in native binaries too. Explicit flags override envir
 | `-token-file` | `UNCHAINED_TOKEN_FILE` |
 | `-files` | `UNCHAINED_FILES` |
 | `-route` | `UNCHAINED_ROUTE` |
+| `-order` | `UNCHAINED_ORDER` |
+| `-cache` | `UNCHAINED_CACHE` |
 
 ## Try locally
 
@@ -143,7 +146,7 @@ On an unmetered connection, look for `stored` messages on the receiver after the
 
 Both modes accept `-files` with comma-separated exact filenames. Omit it to allow all six: `ecamera.hevc,fcamera.hevc,dcamera.hevc,qcamera.ts,qlog.zst,rlog.zst`. Unknown or empty entries are errors.
 
-For example, add `-files fcamera.hevc,qlog.zst,rlog.zst` on the sender and `-files dcamera.hevc,qlog.zst,rlog.zst` on the receiver. Only the two logs transfer. The sender never announces excluded files; the receiver sees metadata for offered files but requests only allowed contents. Changing a list does not remove existing backups.
+For example, add `-files fcamera.hevc,qlog.zst,rlog.zst` on the sender and `-files dcamera.hevc,qlog.zst,rlog.zst` on the receiver. Only the two logs transfer. The receiver sends its selection over the encrypted channel before the scan. The sender hashes and offers only files allowed by both lists, and the receiver checks each offer again. Changing a list does not remove existing backups.
 
 ## Receiving one route
 
@@ -151,13 +154,22 @@ For a segment directory like `000001a3--c20ba54385--0/`, add `-route 000001a3--c
 
 Legacy timestamp IDs such as `2025-01-02--03-04-05` also work. Omit `-route` to receive all routes. Both `-files` lists still apply.
 
-With `-route`, the receiver exits successfully after a complete sender scan that includes at least one matching, allowed file. Already-synced files count. If nothing matches, the receiver keeps waiting. For an active route, later segments or files skipped due to locks or `-min-age` may require another run. Without `-route`, the receiver stays running. The sender still hashes and offers eligible files across all routes, but the receiver requests contents only for the selected route.
+With `-route`, the receiver exits successfully after a complete sender scan that includes at least one matching, allowed file. Already-synced files count. If nothing matches, the receiver keeps waiting. For an active route, later segments or files skipped due to locks or `-min-age` may require another run. Without `-route`, the receiver stays running. The sender skips unrelated segment directories before inspecting their contents.
+
+## Transfer priority and checksum cache
+
+Update both clients together: the v3 data channel starts with the receiver’s selection. The signaling server needs no changes. The sender streams file offers in priority order, waiting for the receiver to skip, resume, or request each file.
+
+- File type takes precedence across all routes: `qlog.zst`, `qcamera.ts`, `rlog.zst`, `fcamera.hevc`, `ecamera.hevc`, then `dcamera.hevc`.
+- Within each type, route IDs sort newest first by default. Use `-order oldest` to prioritize older routes. The receiver’s explicit `-order` overrides the sender’s setting. Segments within a route are sent in ascending numeric order.
+- Each client keeps a local SQLite checksum cache. Entries match by absolute path, size, and modification time, plus device, inode, and change time on Linux. Entries older than 30 days are removed at startup. The receiver still checks that the destination exists and verifies every completed download with SHA-256.
+- `-cache auto` uses `/data/media/0/unchained.db` on a comma sender, `unchained/checksums.db` under the OS user cache directory on other senders, and `.unchained.db` in the receiver destination. If the automatic location is unavailable, the client logs a warning and continues without caching. Set `-cache /path/to/cache.db` to choose a writable location, or `-cache=` to force a fresh hash every scan. Cache files contain local paths and checksums; keep them private.
 
 ## Behavior
 
 - Sender defaults to `/data/media/0/realdata`. It recursively copies only selected regular files, including potentially sensitive camera footage. Use `-dir` to narrow the source. There is no ignition guard; run while parked.
 - Native comma senders (`/AGNOS` or `/TICI` present) monitor NetworkManager on the system D-Bus before signaling and during sync. Only unmetered or guessed-unmetered connections are allowed. Metered, unknown, or unavailable status pauses the sender, including one-shot runs. It retries when an unmetered connection returns without waiting for `-interval`. If notifications are unavailable, it polls once a second during sync and every 10 seconds while paused. A network switch can still carry buffered data before detection. This uses the system's primary connection status, not a Wi-Fi-only policy. Containers without the device markers and other hosts do not run this check.
 - Directories containing a `*.lock` entry are skipped, as are files newer than `-min-age` (default `2m`). These are heuristics, not a filesystem snapshot.
-- Each pass hashes source files and same-sized destination files with SHA-256. This avoids redundant uploads but costs disk reads. Changed files replace their destination only after verification. Use a dedicated destination. Neither source nor destination deletions are propagated.
+- Changed files replace their destination only after verification. Use a dedicated destination. Neither source nor destination deletions are propagated.
 - Sender runs once unless `-interval` is supplied. Stop with Ctrl-C.
 - Interrupted downloads stay beside the destination as `<filename>.partial`. On the next pass the sender verifies the saved prefix with SHA-256 and sends only missing bytes, restarting from zero on mismatch. The receiver verifies the full file before renaming it. Use a dedicated destination with a single writer. Keep partials for resume or remove them when the receiver is stopped to reclaim space. Both clients must use the new transfer protocol.

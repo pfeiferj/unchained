@@ -20,6 +20,8 @@ import (
 )
 
 type config struct {
+	order                    string
+	cache                    *checksumCache
 	monitor                  *networkMonitor
 	server, token, stun, dir string
 	age                      time.Duration
@@ -124,6 +126,7 @@ func readSignal(body io.Reader) ([]byte, error) {
 }
 
 type link struct {
+	cache *checksumCache
 	ctx   context.Context
 	dc    *webrtc.DataChannel
 	inbox chan []byte
@@ -216,7 +219,7 @@ func channelSetup(ctx context.Context, cancel context.CancelFunc, pc *webrtc.Pee
 		}
 	})
 	return func(dc *webrtc.DataChannel) {
-		if dc.Label() != "unchained-v2" {
+		if dc.Label() != "unchained-v3" {
 			cancel()
 			return
 		}
@@ -240,7 +243,7 @@ func channelSetup(ctx context.Context, cancel context.CancelFunc, pc *webrtc.Pee
 
 func describe(pc *webrtc.PeerConnection, setup func(*webrtc.DataChannel), send bool, remote webrtc.SessionDescription) (webrtc.SessionDescription, error) {
 	if send {
-		dc, err := pc.CreateDataChannel("unchained-v2", nil)
+		dc, err := pc.CreateDataChannel("unchained-v3", nil)
 		if err != nil {
 			return webrtc.SessionDescription{}, err
 		}
@@ -286,10 +289,11 @@ func (c config) sendOffer(ctx context.Context, pc *webrtc.PeerConnection, challe
 func (c config) transfer(ctx context.Context, ready <-chan *link, send bool) error {
 	select {
 	case l := <-ready:
+		l.cache = c.cache
 		if send {
 			return l.upload(c)
 		}
-		return l.receive(c.dir, c.files, c.route)
+		return l.receive(c)
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-time.After(30 * time.Second):

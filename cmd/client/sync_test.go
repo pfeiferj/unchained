@@ -140,6 +140,7 @@ func TestSync(t *testing.T) {
 	s := httptest.NewServer(signal.Handler())
 	defer s.Close()
 	src, dst := t.TempDir(), t.TempDir()
+	sourceCache, destinationCache := testCache(t, src), testCache(t, dst)
 	payload := bytes.Repeat([]byte("video"), 500001)
 	writeSyncFixtures(t, src, payload)
 	sendFiles, err := parseFiles("fcamera.hevc,qlog.zst,rlog.zst")
@@ -158,9 +159,9 @@ func TestSync(t *testing.T) {
 		t.Helper()
 		recv := make(chan error, 1)
 		go func() {
-			recv <- (config{server: s.URL, token: "test", dir: dst, files: recvFiles, route: route}).session(ctx, false)
+			recv <- (config{server: s.URL, token: "test", dir: dst, cache: destinationCache, files: recvFiles, route: route}).session(ctx, false)
 		}()
-		if err := (config{server: s.URL, token: "test", dir: src, files: sendFiles}).session(ctx, true); err != nil {
+		if err := (config{server: s.URL, token: "test", dir: src, cache: sourceCache, files: sendFiles}).session(ctx, true); err != nil {
 			t.Fatal(err)
 		}
 		if err := <-recv; err != wantErr {

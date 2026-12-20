@@ -74,16 +74,18 @@ func main() {
 	tokenFile := flag.String("token-file", "", "pairing token file (overrides SYNC_TOKEN; sender creates it, default "+defaultTokenFile+")")
 	files := flag.String("files", defaultFiles, "comma-separated filenames to send or receive")
 	flag.StringVar(&c.route, "route", "", "receive only this local route ID (without the --segment suffix)")
+	cacheFile := flag.String("cache", "auto", "SQLite checksum cache path (empty disables caching)")
+	flag.StringVar(&c.order, "order", "", "route order within file types: newest or oldest (receiver overrides sender)")
 	flag.Parse()
 	if err := flagenv.Apply(flag.CommandLine); err != nil {
 		log.Fatal(err)
 	}
-	c.validate(*mode, *interval)
 	var err error
 	c.files, err = parseFiles(*files)
 	if err != nil {
 		log.Fatal(err)
 	}
+	c.validate(*mode, *interval)
 	c.prepareDir(*mode)
 	send := *mode == sendMode
 	c.token, err = loadToken(*tokenFile, send)
@@ -94,12 +96,18 @@ func main() {
 	if !send {
 		*interval = 5 * time.Second
 	}
-	if err := c.run(send, *interval); err != nil {
+	if err := c.run(send, *interval, *cacheFile); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func (c config) run(send bool, interval time.Duration) error {
+func (c config) run(send bool, interval time.Duration, cacheFile string) error {
+	if err := c.initCache(cacheFile, send); err != nil {
+		return err
+	}
+	if c.cache != nil {
+		defer closeLogged(c.cache.db)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var monitor networkMonitor
@@ -139,7 +147,10 @@ func (c config) loop(ctx context.Context, send bool, interval time.Duration) err
 }
 
 func (c *config) validate(mode string, interval time.Duration) {
-	if c.route != "" && (mode != "receive" || strings.ContainsAny(c.route, `/\|`) || strings.TrimSpace(c.route) == "") {
+	if err := (selection{c.route, c.files, c.order}).validate(); err != nil {
+		log.Fatal(err)
+	}
+	if c.route != "" && mode != "receive" {
 		log.Fatal("-route requires receive mode and a local route ID without a path or device prefix")
 	}
 	c.server = strings.TrimRight(c.server, "/")

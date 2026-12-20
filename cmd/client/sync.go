@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 const (
@@ -44,29 +43,27 @@ func (l *link) expect(want string) error {
 }
 
 func (l *link) upload(c config) error {
+	s, err := l.readSelection()
+	if err != nil {
+		return err
+	}
+	if s.Order == "" {
+		s.Order = c.order
+	}
 	root, err := os.OpenRoot(c.dir)
 	if err != nil {
 		return err
 	}
 	defer closeLogged(root)
 	cutoff := time.Now().Add(-c.age)
-	err = fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if l.ctx.Err() != nil {
-			return l.ctx.Err()
-		}
-		if d.IsDir() {
-			return skipLocked(root, path)
-		}
-		if !c.files[d.Name()] {
-			return nil
-		}
-		return l.offerFile(root, path, d, cutoff)
-	})
+	files, err := plan(l.ctx, root, c.files, s)
 	if err != nil {
 		return err
+	}
+	for _, file := range files {
+		if err = l.offerFile(root, file.path, cutoff); err != nil {
+			return err
+		}
 	}
 	if err = l.write([]byte("done")); err != nil {
 		return err
@@ -87,28 +84,35 @@ func skipLocked(root *os.Root, path string) error {
 	return nil
 }
 
-func (l *link) offerFile(root *os.Root, path string, d fs.DirEntry, cutoff time.Time) error {
-	info, err := d.Info()
-	if err != nil {
+func (l *link) offerFile(root *os.Root, path string, cutoff time.Time) error {
+	if err := l.ctx.Err(); err != nil {
 		return err
-	}
-	if !info.Mode().IsRegular() || info.ModTime().After(cutoff) || !utf8.ValidString(path) {
-		return nil
 	}
 	name, err := filepath.Localize(path)
 	if err != nil {
 		return err
+	}
+	info, err := root.Lstat(name)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.ModTime().After(cutoff) {
+		return nil
 	}
 	f, err := root.Open(name)
 	if err != nil {
 		return err
 	}
 	defer closeLogged(f)
-	return l.offerContents(f, path, info.Size())
+	return l.offerContents(f, path, info)
 }
 
-func (l *link) offerContents(f *os.File, path string, size int64) error {
-	hash, err := digest(f)
+func (l *link) offerContents(f *os.File, path string, info os.FileInfo) error {
+	size := info.Size()
+	hash, err := l.cache.checksum(f, path, info)
 	if err != nil {
 		return err
 	}
@@ -160,12 +164,23 @@ func matchesRoute(path, route string) bool {
 	return ok && segment != "" && strings.Trim(segment, "0123456789") == ""
 }
 
-func (l *link) receive(dir string, files fileSet, route string) error {
-	root, err := os.OpenRoot(dir)
+func (l *link) receive(c config) error {
+	root, err := os.OpenRoot(c.dir)
 	if err != nil {
 		return err
 	}
 	defer closeLogged(root)
+	request, err := json.Marshal(selection{c.route, c.files, c.order})
+	if err != nil {
+		return err
+	}
+	if err = l.write(request); err != nil {
+		return err
+	}
+	return l.receiveOffers(root, c.files, c.route)
+}
+
+func (l *link) receiveOffers(root *os.Root, files fileSet, route string) error {
 	matched := false
 	for {
 		m, err := l.read()
@@ -206,7 +221,7 @@ func (l *link) finishReceive(wait bool) error {
 	return nil
 }
 
-func alreadyStored(root *os.Root, name string, h header) (bool, error) {
+func (l *link) alreadyStored(root *os.Root, name string, h header) (bool, error) {
 	info, err := root.Lstat(name)
 	if os.IsNotExist(err) {
 		return false, nil
@@ -225,7 +240,7 @@ func alreadyStored(root *os.Root, name string, h header) (bool, error) {
 		return false, err
 	}
 	defer closeLogged(f)
-	hash, err := digest(f)
+	hash, err := l.cache.checksum(f, name, info)
 	return bytes.Equal(hash, h.Hash), err
 }
 
@@ -237,7 +252,7 @@ func (l *link) store(root *os.Root, h header, files fileSet) error {
 	if !files[filepath.Base(name)] {
 		return l.write([]byte("skip"))
 	}
-	same, err := alreadyStored(root, name, h)
+	same, err := l.alreadyStored(root, name, h)
 	if err != nil {
 		return err
 	}
@@ -266,6 +281,9 @@ func (l *link) download(root *os.Root, name string, h header) error {
 	}
 	if err != nil {
 		return err
+	}
+	if info, statErr := root.Lstat(name); statErr == nil {
+		l.cache.remember(name, info, h.Hash)
 	}
 	log.Printf("stored %q", h.Path)
 	return l.write([]byte("ok"))
