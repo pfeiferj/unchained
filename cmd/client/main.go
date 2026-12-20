@@ -89,7 +89,7 @@ func main() {
 	flag.Var(&c.bandwidth, "bandwidth-limit", "payload bytes per second, optional K/M/G suffix (zero unlimited)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
-	if err := flagenv.Apply(flag.CommandLine); err != nil {
+	if err := flagenv.Apply(flag.CommandLine, "client"); err != nil {
 		log.Fatal(err)
 	}
 	if *showVersion {

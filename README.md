@@ -61,7 +61,7 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
 
 Copy `pairing/sync.token` securely to the receiver before starting it. Both modes default to `https://unchained.pfeifer.dev` for signaling and `stun:unchained.pfeifer.dev:3478` for STUN. Remove both overrides to use these defaults. Changing the signaling URL does not change the STUN address.
 
-Environment variables work in native binaries too. Explicit flags override environment values, which override defaults. Pass flags after the image name.
+Environment variables work in native binaries too. Explicit flags override environment variables, which override configuration files, which override built-in defaults. Pass flags after the image name.
 
 | Flag | Environment variable |
 | --- | --- |
@@ -83,6 +83,24 @@ Environment variables work in native binaries too. Explicit flags override envir
 | `-bandwidth-limit` | `UNCHAINED_BANDWIDTH_LIMIT` |
 | `-order` | `UNCHAINED_ORDER` |
 | `-cache` | `UNCHAINED_CACHE` |
+
+## Configuration files
+
+Create `~/.config/unchained/client.conf` or `~/.config/unchained/server.conf` to set defaults for that command. If `XDG_CONFIG_HOME` is an absolute path, it replaces `~/.config`. Both files are optional.
+
+For example, to configure a recurring sender in `client.conf`:
+
+```ini
+# Sender defaults
+mode=send
+interval=15m
+max-receivers=3
+files=qlog.zst,rlog.zst
+```
+
+Run `unchained-client -interval 5m` to override just the interval for one run. For `server.conf`, use server flags such as `listen=127.0.0.1:8080`.
+
+Use one `name=value` per line without leading dashes or quotes. Values use CLI syntax; `stun=` sets an empty string. Blank lines and full-line `#` comments are ignored. Paths are literal, so use absolute paths instead of `~` or `$HOME`.
 
 ## Try locally
 

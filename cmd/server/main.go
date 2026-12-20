@@ -18,7 +18,7 @@ func main() {
 	stunAddr := flag.String("stun-listen", ":3478", "UDP STUN listen address (empty disables STUN)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
-	if err := flagenv.Apply(flag.CommandLine); err != nil {
+	if err := flagenv.Apply(flag.CommandLine, "server"); err != nil {
 		log.Fatal(err)
 	}
 	if *showVersion {
