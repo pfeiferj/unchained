@@ -126,7 +126,7 @@ Enter the **eight-digit PIN** printed by the sender when prompted. Keep the send
 
 - Both ends must use the same signaling service and `-pairing ssh`. Omit `-token-file`; SSH mode does not use `SYNC_TOKEN`. The default receiver key is `~/.ssh/id_ed25519`.
 - The sender reads `/data/params/d/GithubSshKeys` (override with `-ssh-authorized-keys`). It accepts plain OpenSSH public-key lines without options and rechecks authorization before each connection. Removing a key blocks new sessions, not established transfers.
-- **Upgrade the relay before both clients.** Forward `/v3/discovery/` and `/v4/` to the same relay. Token mode needs only `/v4/`.
+- Both pairing modes use `/v1/{id}` for signaling. SSH pairing also uses `/v1/discovery/` on the same relay.
 - A receiver signs a 30-second invitation. Multiple devices using the same GitHub key can read it without consuming it. Enter the PIN from the desired device. Each candidate gets a separate password-authenticated key exchange (PAKE); the receiver checks sender confirmation and the sender verifies a fresh SSH signature before WebRTC setup. If pairing times out, wait for the invitation to expire before retrying. Keep device clocks synchronized.
 - Reconnects use a private route derived from the saved device/key credential and require a new SSH signature, not a public invitation. Keep a separate receiver file for each device, e.g. `-pairing-file ~/.local/state/unchained/civic.pair` and `-pairing-file ~/.local/state/unchained/corolla.pair`.
 - Discovery is not anonymous. Observers who know the public key can see live invitations, and the relay sees connecting IPs. Unauthenticated responses are candidates only, not authenticated peers. Each invitation permits up to eight candidate attempts, with at most three replies per direct IP (including devices behind one NAT or proxy). Flooding or a malicious relay can still disrupt pairing. Secure the sender logs containing the PIN.
@@ -165,7 +165,7 @@ Wait for a fresh value after signaling. The Param contains exactly eight ASCII d
 
 ## Device identity and enrollment
 
-Both pairing modes default to authenticated v4 rooms with no automatic downgrade. Existing credentials still work. Upgrade the relay first and update both peers together. For migration only, `-legacy-signaling` explicitly uses v2 without device verification or revocation. The server isolates v2 rooms; disable them with `-allow-legacy=false` after migration.
+Both sync token (default) and SSH pairing require authenticated v1 signaling and device identity verification before WebRTC setup.
 
 `-enrollment automatic` (default) trusts first contact with valid credentials, pins one sender per credential and permits multiple receivers. Use `-enrollment approval` on either side to require manual approval. An unknown peer is recorded as pending and cannot start WebRTC. Compare its full ID with the other machine's local ID over a trusted channel, approve locally, then reconnect.
 
@@ -177,7 +177,7 @@ unchained-client -revoke-peer <trusted-id>
 
 Revocation affects new sessions, not active transfers. It blocks the ID in existing records and requires approval for new identities on affected credentials. Revoke a former sender before approving its replacement. Rotate compromised credentials too: revocation alone does not prevent their use for signaling.
 
-`device.db` contains private identity and trust records. Keep it outside the sync tree and persist it across restarts. It defaults to `$XDG_STATE_HOME/unchained` (normally `~/.local/state/unchained`) or `/data/media/0/unchained` on comma. Use `-state-dir` consistently to override its directory. On comma, default `sync.token`, `unchained-ssh.secret`, receiver `ssh.pair` and `checksums.db` also live under `/data/media/0/unchained/`. Stop old clients before upgrading. Old default sender files move on first use without replacing existing destinations. Explicit paths and the PIN Param are unchanged.
+`device.db` contains private identity and trust records. Keep it outside the sync tree and persist it across restarts. It defaults to `$XDG_STATE_HOME/unchained` (normally `~/.local/state/unchained`) or `/data/media/0/unchained` on comma. Use `-state-dir` consistently to override its directory. On comma, default `sync.token`, `unchained-ssh.secret`, receiver `ssh.pair` and `checksums.db` also live under `/data/media/0/unchained/`. The pairing PIN stays in the `UnchainedPairingPin` Param.
 
 ## Try locally
 
@@ -204,9 +204,9 @@ Each slot waits `-interval` after its session or signaling attempt ends. Slots a
 
 ## Connect across networks
 
-Run `./build/unchained-server` behind an HTTPS reverse proxy forwarding to `127.0.0.1:8080`. Allow GET and POST on `/v4/`, POST on `/v3/discovery/` for SSH, and optionally `/v2/` for legacy clients. Forward `Unchained-*` headers, disable caching, and allow at least 60 seconds for long polling. Clients only allow plaintext HTTP on localhost. The server allows 60 signaling requests per minute and 8 concurrent signaling requests per IP (HTTP 429 above either limit). STUN drops packets over 120 per minute per IP. Limits use the socket peer, not forwarding headers: clients behind a reverse proxy share its quota. Also rate-limit individual clients at the proxy. Rooms are in memory, so use a single instance.
+Run `./build/unchained-server` behind an HTTPS reverse proxy forwarding to `127.0.0.1:8080`. Allow GET and POST on `/v1/{id}` and POST on `/v1/discovery/` for SSH. Forward `Unchained-*` headers, disable caching, and allow at least 60 seconds for long polling. Clients only allow plaintext HTTP on localhost. The server allows 60 signaling requests per minute and 8 concurrent signaling requests per IP (HTTP 429 above either limit). STUN drops packets over 120 per minute per IP. Limits use the socket peer, not forwarding headers: clients behind a reverse proxy share its quota. Also rate-limit individual clients at the proxy. Rooms are in memory, so use a single instance.
 
-A v4 room address is an Ed25519 verification key. Requests sign the method, room, timestamp, nonce and payload digest. Synchronize clocks within one minute. Replay tracking resets on relay restart. After pairing, peers sign fresh X25519 keys and the session transcript before using the resulting session secret to protect SDP. The relay sees addresses, timing and message sizes and can still block traffic. Logs use per-process keyed aliases; direct IPs and normalized, untrusted forwarded IPs remain visible. Disable raw path and header logging at reverse proxies.
+A v1 room address is an Ed25519 verification key. Requests sign the method, room, timestamp, nonce and payload digest. Synchronize clocks within one minute. Replay tracking resets on relay restart. After pairing, peers sign fresh X25519 keys and the session transcript before using the resulting session secret to protect SDP. The relay sees addresses, timing and message sizes and can still block traffic. Logs use per-process keyed aliases; direct IPs and normalized, untrusted forwarded IPs remain visible. Disable raw path and header logging at reverse proxies.
 
 Copy `build/unchained-client-arm64` to a compatible Linux comma device. Unset `SYNC_TOKEN` and start the comma command below first. It creates `/data/media/0/unchained/sync.token` with mode 0600. Copy it securely to the computer, e.g. `scp comma:/data/media/0/unchained/sync.token ~/sync.token` using your SSH alias. Never give the file to the server or commit it. Replace the example signaling URL and STUN address on both clients:
 
@@ -297,7 +297,7 @@ Set `-bandwidth-limit` on either peer in bytes per second. Integer suffixes `K`,
 
 ## Transfer priority and checksum cache
 
-Update both clients together: the v4 data channel starts with the receiver’s selection. The signaling server needs no changes. The sender streams file offers in priority order, waiting for the receiver to skip, resume, or request each file.
+The v1 data channel starts with the receiver’s selection. The sender streams file offers in priority order, waiting for the receiver to skip, resume, or request each file.
 
 - File type takes precedence across all routes: `qlog.zst`, `qcamera.ts`, `rlog.zst`, `fcamera.hevc`, `ecamera.hevc`, then `dcamera.hevc`.
 - Within each type, route IDs sort newest first by default. Use `-order oldest` to prioritize older routes. The receiver’s explicit `-order` overrides the sender’s setting. Segments within a route are sent in ascending numeric order.

@@ -9,7 +9,7 @@ import (
 )
 
 func TestAdmission(t *testing.T) {
-	handler := NewHandler(false)
+	handler := Handler()
 	room := bytes.Repeat([]byte{4}, 32)
 	id := RoomID(room)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -25,16 +25,16 @@ func TestAdmission(t *testing.T) {
 		}
 	}
 	body := []byte("payload")
-	r := httptest.NewRequest("POST", "/v4/"+id, nil)
+	r := httptest.NewRequest("POST", "/v1/"+id, nil)
 	check("/v2/", "GET", r.Header, nil, http.StatusNotFound)
-	check("/v4/", "GET", r.Header, nil, http.StatusForbidden)
+	check("/v1/", "GET", r.Header, nil, http.StatusForbidden)
 	SignRequest(r, []byte(id), body)
-	check("/v4/", "POST", r.Header, body, http.StatusForbidden)
+	check("/v1/", "POST", r.Header, body, http.StatusForbidden)
 	SignRequest(r, room, body)
-	check("/v4/", "POST", r.Header, []byte("changed"), http.StatusForbidden)
-	check("/v4/", "GET", r.Header, nil, http.StatusForbidden)
-	check("/v4/", "POST", r.Header, body, http.StatusOK)
-	check("/v4/", "POST", r.Header, body, http.StatusForbidden)
+	check("/v1/", "POST", r.Header, []byte("changed"), http.StatusForbidden)
+	check("/v1/", "GET", r.Header, nil, http.StatusForbidden)
+	check("/v1/", "POST", r.Header, body, http.StatusOK)
+	check("/v1/", "POST", r.Header, body, http.StatusForbidden)
 	r.Header.Set(stampHeader, "1")
-	check("/v4/", "POST", r.Header, body, http.StatusForbidden)
+	check("/v1/", "POST", r.Header, body, http.StatusForbidden)
 }

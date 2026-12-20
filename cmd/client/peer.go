@@ -22,7 +22,6 @@ import (
 
 type config struct {
 	device                   *device
-	legacy                   bool
 	pairCredential           string
 	pairing                  *sshPairing
 	maxReceivers             int
@@ -52,10 +51,7 @@ func closeLogged(resource io.Closer) {
 
 func (c config) phaseKeys(phase string, previous []byte) ([]byte, cipher.AEAD, error) {
 	salt := sha256.Sum256(previous)
-	domain := "openpilot-sync/v4/"
-	if c.legacy {
-		domain = "openpilot-sync/v2/"
-	}
+	const domain = "openpilot-sync/v1/"
 	material, err := hkdf.Key(sha256.New, []byte(c.token), salt[:], domain+phase, 64)
 	if err != nil {
 		return nil, nil, err
@@ -107,17 +103,12 @@ func (c config) exchange(ctx context.Context, phase string, previous []byte, pos
 }
 
 func (c config) requestRoom(ctx context.Context, method string, room, wire []byte) (*http.Response, error) {
-	endpoint := c.server + "/v4/" + signal.RoomID(room)
-	if c.legacy {
-		endpoint = fmt.Sprintf("%s/v2/%x", c.server, room)
-	}
+	endpoint := c.server + signal.RoomPath + signal.RoomID(room)
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(wire))
 	if err != nil {
 		return nil, err
 	}
-	if !c.legacy {
-		signal.SignRequest(req, room, wire)
-	}
+	signal.SignRequest(req, room, wire)
 	return doSignal(req)
 }
 
@@ -248,7 +239,7 @@ func channelSetup(ctx context.Context, cancel context.CancelFunc, pc *webrtc.Pee
 		}
 	})
 	return func(dc *webrtc.DataChannel) {
-		if dc.Label() != "unchained-v4" {
+		if dc.Label() != "unchained-v1" {
 			cancel()
 			return
 		}
@@ -272,7 +263,7 @@ func channelSetup(ctx context.Context, cancel context.CancelFunc, pc *webrtc.Pee
 
 func describe(pc *webrtc.PeerConnection, setup func(*webrtc.DataChannel), send bool, remote webrtc.SessionDescription) (webrtc.SessionDescription, error) {
 	if send {
-		dc, err := pc.CreateDataChannel("unchained-v4", nil)
+		dc, err := pc.CreateDataChannel("unchained-v1", nil)
 		if err != nil {
 			return webrtc.SessionDescription{}, err
 		}

@@ -16,7 +16,7 @@ import (
 
 // DiscoveryPath is the relay namespace for first-time SSH pairing.
 const (
-	DiscoveryPath = "/v3/discovery/"
+	DiscoveryPath = RoomPath + "discovery/"
 	discoveryTTL  = 30 * time.Second
 )
 
@@ -35,7 +35,7 @@ func DiscoveryID(data []byte) string {
 
 func (i Invitation) message() []byte {
 	i.Signature = nil
-	return append([]byte("unchained/discovery/v3\x00"), ssh.Marshal(&i)...)
+	return append([]byte("unchained/discovery/v1\x00"), ssh.Marshal(&i)...)
 }
 
 // Invite signs a fresh inbox commitment, never the pairing PIN.

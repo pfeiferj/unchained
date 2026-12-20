@@ -72,14 +72,11 @@ func (c *config) requestSSH(ctx context.Context) ([]byte, error) {
 	if c.pairing.pin != nil {
 		return c.findSender(ctx)
 	}
-	return c.contact(ctx, c.privateRoute(c.pairing.secret))
+	return c.contact(ctx, privateRoute(c.pairing.secret))
 }
 
-func (c config) privateRoute(secret string) []byte {
-	if c.legacy {
-		return sshDigest("private", []byte(secret))
-	}
-	return sshDigest("private-v4", []byte(secret))
+func privateRoute(secret string) []byte {
+	return sshDigest("private", []byte(secret))
 }
 
 func (c *config) contact(ctx context.Context, route []byte) ([]byte, error) {

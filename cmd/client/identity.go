@@ -31,7 +31,7 @@ type deviceProof struct {
 
 func (p deviceProof) message(role string, previous []byte) []byte {
 	h := sha256.New()
-	h.Write([]byte("unchained/device/v4/" + role))
+	h.Write([]byte("unchained/device/v1/" + role))
 	h.Write(p.Identity)
 	h.Write(p.Ephemeral)
 	h.Write(previous)
@@ -40,7 +40,7 @@ func (p deviceProof) message(role string, previous []byte) []byte {
 
 func (c *config) authenticate(ctx context.Context, send bool) ([]byte, error) {
 	challenge, err := c.challenge(ctx, send)
-	if err != nil || c.legacy {
+	if err != nil {
 		return challenge, err
 	}
 	if c.device == nil {
@@ -50,7 +50,7 @@ func (c *config) authenticate(ctx context.Context, send bool) ([]byte, error) {
 	if c.pairCredential != "" {
 		credential = c.pairCredential
 	}
-	scope := sha256.Sum256([]byte("unchained/peer/v4/" + credential))
+	scope := sha256.Sum256([]byte("unchained/peer/v1/" + credential))
 	return c.verifyDevices(ctx, send, challenge, hex.EncodeToString(scope[:]))
 }
 
@@ -87,7 +87,7 @@ func (c *config) verifyDevices(ctx context.Context, send bool, challenge []byte,
 	if err != nil {
 		return nil, err
 	}
-	session, err := hkdf.Key(sha256.New, shared, previous, "unchained/session/v4", 32)
+	session, err := hkdf.Key(sha256.New, shared, previous, "unchained/session/v1", 32)
 	if err != nil {
 		return nil, err
 	}

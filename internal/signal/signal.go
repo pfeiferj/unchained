@@ -23,21 +23,18 @@ type room struct {
 	users    int
 }
 
-// Handler returns a relay with its own set of rooms.
-func Handler() http.Handler { return NewHandler(true) }
+// RoomPath is the prefix for authenticated signaling requests.
+const RoomPath = "/v1/"
 
-// NewHandler optionally exposes the unauthenticated legacy endpoint in its own namespace.
-func NewHandler(legacy bool) http.Handler {
+// Handler returns a relay with its own set of rooms.
+func Handler() http.Handler {
 	mux := http.NewServeMux()
 	registerDiscovery(mux)
-	mux.HandleFunc("/v4/{id}", roomHandler(true))
-	if legacy {
-		mux.HandleFunc("/v2/{id}", roomHandler(false))
-	}
+	mux.HandleFunc(RoomPath+"{id}", roomHandler())
 	return mux
 }
 
-func roomHandler(authenticated bool) http.HandlerFunc {
+func roomHandler() http.HandlerFunc {
 	var admission admissions
 	var logKey [32]byte
 	rand.Read(logKey[:])
@@ -58,7 +55,7 @@ func roomHandler(authenticated bool) http.HandlerFunc {
 		mac := hmac.New(sha256.New, logKey[:])
 		mac.Write([]byte(id))
 		alias := hex.EncodeToString(mac.Sum(nil)[:12])
-		if authenticated && !admission.allow(r, id, body) {
+		if !admission.allow(r, id, body) {
 			logRoomConnection(r, alias, "rejected")
 			http.Error(w, "invalid admission", http.StatusForbidden)
 			return

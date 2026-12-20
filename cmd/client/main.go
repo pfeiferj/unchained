@@ -75,7 +75,7 @@ func main() {
 	var pairing pairingOptions
 	pairing.flags()
 	var trust trustOptions
-	trust.flags(&c)
+	trust.flags()
 	mode := flag.String("mode", "", "send or receive")
 	flag.StringVar(&c.server, "server", "https://unchained.pfeifer.dev", "signaling URL")
 	flag.StringVar(&c.stun, "stun", "stun:unchained.pfeifer.dev:3478", "stun:host:port for NAT traversal (empty disables STUN)")

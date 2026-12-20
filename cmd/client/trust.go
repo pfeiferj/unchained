@@ -25,8 +25,7 @@ type trustOptions struct {
 	list                             bool
 }
 
-func (o *trustOptions) flags(c *config) {
-	flag.BoolVar(&c.legacy, "legacy-signaling", false, "explicitly use legacy v2 signaling without device verification")
+func (o *trustOptions) flags() {
 	flag.StringVar(&o.dir, "state-dir", "", "directory for private device identity and peer records")
 	flag.StringVar(&o.enrollment, "enrollment", automatic, "new peer policy: automatic or approval")
 	flag.BoolVar(&o.list, "list-peers", false, "list peer IDs, roles and trust status and exit")
@@ -39,12 +38,6 @@ func (o trustOptions) management() bool {
 }
 
 func (o trustOptions) open(c *config) error {
-	if c.legacy {
-		if o.management() || o.enrollment != automatic {
-			return fmt.Errorf("legacy signaling cannot enforce peer trust")
-		}
-		return nil
-	}
 	if o.enrollment != automatic && o.enrollment != approval {
 		return fmt.Errorf("-enrollment must be automatic or approval")
 	}

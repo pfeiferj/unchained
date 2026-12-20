@@ -20,11 +20,7 @@ type checksumCache struct {
 
 func cachePath(dir string, send bool) (string, error) {
 	if onComma() {
-		path := filepath.Join(commaStateDir, "checksums.db")
-		if err := migrateLegacyFile(path, "/data/media/0/unchained.db"); err != nil {
-			return "", err
-		}
-		return path, nil
+		return filepath.Join(commaStateDir, "checksums.db"), nil
 	}
 	if !send {
 		return filepath.Join(dir, ".unchained.db"), nil

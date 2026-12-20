@@ -14,12 +14,14 @@ func TestRoomConnectionLog(t *testing.T) {
 	defer log.SetOutput(log.Writer())
 	log.SetOutput(&logs)
 	handler := Handler()
-	id := strings.Repeat("a", 64)
+	room := bytes.Repeat([]byte{1}, 32)
+	id := RoomID(room)
 	// End the relay wait immediately without needing a second peer.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	get := httptest.NewRequest("GET", "/v2/"+id, nil).WithContext(ctx)
+	get := httptest.NewRequest("GET", "/v1/"+id, nil).WithContext(ctx)
+	SignRequest(get, room, nil)
 	get.RemoteAddr = "192.0.2.1:1234"
 	handler.ServeHTTP(httptest.NewRecorder(), get)
 	_, rest, _ := strings.Cut(logs.String(), "room connection room=")
@@ -29,7 +31,8 @@ func TestRoomConnectionLog(t *testing.T) {
 	}
 
 	logs.Reset()
-	post := httptest.NewRequest("POST", "/v2/"+id, strings.NewReader("message")).WithContext(ctx)
+	post := httptest.NewRequest("POST", "/v1/"+id, strings.NewReader("message")).WithContext(ctx)
+	SignRequest(post, room, []byte("message"))
 	post.RemoteAddr = "[::1]:1234"
 	post.Header.Add("X-Forwarded-For", "192.0.2.2")
 	post.Header.Add("X-Forwarded-For", "invalid, 192.0.2.3")
@@ -39,7 +42,7 @@ func TestRoomConnectionLog(t *testing.T) {
 	}
 
 	logs.Reset()
-	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/v2/"+id, nil))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/v1/"+id, nil))
 	if logs.Len() != 0 {
 		t.Fatalf("logged empty message: %q", logs.String())
 	}

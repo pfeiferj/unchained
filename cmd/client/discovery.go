@@ -164,7 +164,7 @@ func (c config) pollSSH(ctx context.Context) (ssh.PublicKey, []byte, bool, error
 		results <- result{wire, true, err}
 	}()
 	go func() {
-		route := c.privateRoute(p.credential(key))
+		route := privateRoute(p.credential(key))
 		wire, err := c.relay(poll, http.MethodGet, "ssh-private", route, nil)
 		results <- result{wire, false, err}
 	}()

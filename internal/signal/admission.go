@@ -20,7 +20,7 @@ const (
 )
 
 func admissionKey(room []byte) ed25519.PrivateKey {
-	seed := sha256.Sum256(append([]byte("unchained/v4/admission\x00"), room...))
+	seed := sha256.Sum256(append([]byte("unchained/v1/admission\x00"), room...))
 	return ed25519.NewKeyFromSeed(seed[:])
 }
 
@@ -30,11 +30,11 @@ func RoomID(room []byte) string {
 }
 
 func signedRequest(r *http.Request, id string, body []byte) []byte {
-	return fmt.Appendf(nil, "unchained/v4\n%s\n%s\n%s\n%s\n%x", r.Method, id,
+	return fmt.Appendf(nil, "unchained/v1\n%s\n%s\n%s\n%s\n%x", r.Method, id,
 		r.Header.Get(stampHeader), r.Header.Get(nonceHeader), sha256.Sum256(body))
 }
 
-// SignRequest authorizes one operation on a v4 room.
+// SignRequest authorizes one operation on a v1 room.
 func SignRequest(r *http.Request, room, body []byte) {
 	var nonce [16]byte
 	rand.Read(nonce[:])

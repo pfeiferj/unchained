@@ -18,11 +18,10 @@ func loadToken(path string, send bool) (string, error) {
 		if !send {
 			return "", fmt.Errorf("pass -token-file with a copy of the sender's token or set SYNC_TOKEN")
 		}
-		var err error
-		path, err = defaultTokenPath()
-		if err != nil {
+		if err := ensureCommaState(); err != nil {
 			return "", err
 		}
+		path = defaultTokenFile
 	}
 	data, err := os.ReadFile(path)
 	if err == nil {
