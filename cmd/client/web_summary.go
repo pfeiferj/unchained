@@ -26,6 +26,7 @@ func (u *receiverUI) summary(w http.ResponseWriter, r *http.Request) {
 		dirs[dir] = newCandidate(dir).segment
 	}
 	ordered := slices.SortedFunc(maps.Keys(dirs), func(a, b string) int { return cmp.Compare(dirs[a], dirs[b]) })
+	track := make(routeTrack)
 	var total driveStats
 	var previous uint64
 	covered := 0
@@ -34,6 +35,7 @@ func (u *receiverUI) summary(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		part := u.segmentStats(r.Context(), inv, dir)
+		track.add(dirs[dir], part)
 		total.brand = cmp.Or(total.brand, part.brand)
 		total.fingerprint = cmp.Or(total.fingerprint, part.fingerprint)
 		if part.hasSpeed {
@@ -42,7 +44,7 @@ func (u *receiverUI) summary(w http.ResponseWriter, r *http.Request) {
 			covered++
 		}
 	}
-	renderUI(w, r, driveSummary(total, covered, len(ordered)))
+	renderUI(w, r, driveSummary(total, covered, len(ordered), track))
 }
 
 func (u *receiverUI) segmentStats(ctx context.Context, inv *inventory, dir string) driveStats {
@@ -60,14 +62,27 @@ func (u *receiverUI) segmentStats(ctx context.Context, inv *inventory, dir strin
 		if err != nil {
 			continue
 		}
-		part.brand = cmp.Or(part.brand, vehicle.brand)
-		part.fingerprint = cmp.Or(part.fingerprint, vehicle.fingerprint)
-		if part.hasSpeed {
-			return part
+		vehicle = combineStats(vehicle, part)
+		if vehicle.hasSpeed && len(vehicle.track.Points) > 0 {
+			break
 		}
-		vehicle = part
 	}
 	return vehicle
+}
+
+func combineStats(first, next driveStats) driveStats {
+	result := first
+	if !first.hasSpeed {
+		result = next
+	}
+	result.brand = cmp.Or(first.brand, next.brand)
+	result.fingerprint = cmp.Or(first.fingerprint, next.fingerprint)
+	if len(first.track.Points) > 0 {
+		result.track, result.clock = first.track, first.clock
+	} else {
+		result.track, result.clock = next.track, next.clock
+	}
+	return result
 }
 
 func (s *driveStats) merge(part driveStats, adjacent bool) {

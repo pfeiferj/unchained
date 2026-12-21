@@ -17,7 +17,7 @@ func readableSize(n int64) string {
 }
 
 templ loginPage(message string) {
-	@shell("Sign in", false) {
+	@shell("Sign in", false, false) {
 		<form class="card" method="post" action="/login" style="max-width:26rem;margin:4rem auto;gap:1rem">
 			<h1>Sign in</h1>
 			<label for="password">Receiver password</label>
@@ -30,7 +30,7 @@ templ loginPage(message string) {
 	}
 }
 
-templ shell(title string, signedIn bool) {
+templ shell(title string, signedIn, withMap bool) {
 	<!DOCTYPE html>
 	<html lang="en" data-theme="dark">
 		<head>
@@ -40,6 +40,11 @@ templ shell(title string, signedIn bool) {
 			<title>{ title } · Unchained</title>
 			<link rel="stylesheet" href="/assets/daisyui.css"/>
 			<link rel="stylesheet" href="/assets/site.css"/>
+			if withMap {
+				<link rel="stylesheet" href="/assets/leaflet.css"/>
+				<script src="/assets/leaflet.js" defer></script>
+				<script src="/assets/route-map.js" defer></script>
+			}
 			<script src="/assets/htmx.js" defer></script>
 		</head>
 		<body>
@@ -60,7 +65,7 @@ templ shell(title string, signedIn bool) {
 }
 
 templ libraryPage(rows []routeSummary, total int64, signedIn bool) {
-	@shell("Routes", signedIn) {
+	@shell("Routes", signedIn, false) {
 		<div class="line"><h1>Routes</h1><a href="/" class="btn btn-sm">Refresh</a></div>
 		<p>{ fmt.Sprintf("%d routes · %s stored locally",len(rows),readableSize(total)) }</p>
 		<section class="card">
@@ -77,7 +82,7 @@ templ libraryPage(rows []routeSummary, total int64, signedIn bool) {
 }
 
 templ routePage(v routeView, signedIn bool) {
-	@shell(v.ID, signedIn) {
+	@shell(v.ID, signedIn, true) {
 		<a class="link" href="/">← All routes</a>
 		<h1>{ v.ID }</h1>
 		<p>{ fmt.Sprintf("%d segments · %d files · %s",v.Segments,v.Files,readableSize(v.Bytes)) }</p>
@@ -133,8 +138,19 @@ templ routePage(v routeView, signedIn bool) {
 	}
 }
 
-templ driveSummary(s driveStats, covered, total int) {
+templ driveSummary(s driveStats, covered, total int, track routeTrack) {
 	<h2>Drive summary</h2>
+	if len(track)>0 {
+		<div id="route-map" data-track={ track.data() } style="height:clamp(16rem,35vh,28rem);margin:1rem 0;background:#192536;border-radius:.6rem" aria-label="Recorded GPS path"></div>
+		<div class="line">
+			<button id="fit-track" class="btn btn-sm">Fit route</button>
+			<label><input id="map-tiles" type="checkbox" class="checkbox checkbox-sm"/> OpenStreetMap tiles</label>
+			<small id="map-status">Recorded GPS path</small>
+		</div>
+		<small>Enabling tiles shares the viewed area with OpenStreetMap.</small>
+	} else {
+		<small>No GPS fixes in the available logs.</small>
+	}
 	if s.brand != "" || s.fingerprint != "" {
 		<p>Vehicle: { s.brand } { s.fingerprint }</p>
 	}

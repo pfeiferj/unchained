@@ -24,6 +24,7 @@ type speedSample struct {
 }
 
 type driveStats struct {
+	track                 segmentTrack
 	clock                 logClock
 	brand, fingerprint    string
 	meters, seconds, peak float64
@@ -57,6 +58,9 @@ func (s *driveStats) readEvent(msg *capnp.Message) error {
 	event := root.Struct()
 	kind := event.Uint16(8)
 	if err := s.clock.observe(event, kind); err != nil {
+		return err
+	}
+	if err := s.track.observe(event, kind); err != nil {
 		return err
 	}
 	return s.readTelemetry(event, kind)

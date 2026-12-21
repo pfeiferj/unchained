@@ -84,6 +84,8 @@ async function watch() {
   message.textContent = 'Preparing segment…';
   try {
     const blob = await loadVideo(segment.value, camera.value);
+    video.dataset.segment = segment.selectedOptions[0].dataset.number;
+    video.dataset.camera = camera.value;
     video.src = objectURL = URL.createObjectURL(blob);
     await video.play();
     message.textContent = segment.selectedOptions[0].text;
@@ -208,7 +210,14 @@ form.onsubmit = async event => {
 
 populate();
 resetClip();
-camera.onchange = () => { video.pause(); video.removeAttribute('src'); video.load(); populate(); resetClip(); };
+camera.onchange = () => {
+  video.pause();
+  delete video.dataset.segment;
+  video.removeAttribute('src');
+  video.load();
+  populate();
+  resetClip();
+};
 segment.onchange = play.onclick = watch;
 video.onended = () => {
   if (segment.selectedIndex + 1 < segment.length) {

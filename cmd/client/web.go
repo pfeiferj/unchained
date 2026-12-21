@@ -156,7 +156,7 @@ func (u *receiverUI) handler(host string) http.Handler {
 			http.Error(w, "Invalid host", http.StatusForbidden)
 			return
 		}
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
@@ -272,7 +272,7 @@ func (u *receiverUI) view(inv *inventory) routeView {
 }
 
 func camera(file string) bool {
-	return file == "qcamera.ts" || (strings.HasSuffix(file, ".hevc") && slices.Contains(priority, file))
+	return file == previewCamera || (strings.HasSuffix(file, ".hevc") && slices.Contains(priority, file))
 }
 
 func validWebFile(dir, file string, download bool) bool {
