@@ -3,6 +3,7 @@ module unchained
 go 1.25.0
 
 require (
+	github.com/a-h/templ v0.3.960
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/pion/stun/v4 v4.0.1
 	github.com/pion/webrtc/v4 v4.2.30

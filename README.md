@@ -268,6 +268,22 @@ With `-route`, the receiver exits successfully when at least one allowed file ma
 
 `-route-timeout` sets an overall deadline for listing or syncing a selected route, including connection and transfer time. The default is unlimited. On timeout the receiver exits with an error and retains partial files.
 
+## Receiver web UI
+
+Add `-web 127.0.0.1:8080` to your continuous receiver and open <http://127.0.0.1:8080/>. For example:
+
+```sh
+./build/unchained-client -mode receive -token-file ~/sync.token -dir ~/openpilot-backup \
+  -files qlog.zst,rlog.zst,qcamera.ts -web 127.0.0.1:8080
+```
+
+The UI is off by default. It accepts loopback addresses only and has no login. Other users on the same host can see camera footage and request files. Do not expose it publicly. Use the exact URL printed by the client.
+
+- Browse locally backed-up routes, segment counts, file coverage and sizes. Select a camera and starting segment, then **Watch**. Playback advances through available segments. Each segment is loaded and repackaged into MP4 in the browser, not transcoded. Raw `.hevc` cameras assume 20 fps and require browser and device HEVC support. Try `qcamera.ts` if unavailable.
+- Choose **Request** beside `fcamera.hevc` to fetch that file type across one route, without changing `-files`. The receiver uses one connected session per queued request, then resumes normal sync. Sender permissions, availability and `-max-storage` still apply. Requests are held in memory; retry incomplete requests manually. The file panel updates automatically; **Refresh player** picks up new footage.
+
+The client embeds the generated Go templ views, HTMX, DaisyUI and player assets. No separate web server, CDN, Node.js or FFmpeg is needed to run it. To regenerate the checked-in views and bundles after editing `cmd/client/web.templ` or `cmd/client/player.js`, run `make ui` with Go and npm, then `make client`. The player uses [Mediabunny](https://www.npmjs.com/package/mediabunny/v/1.66.8) (MPL-2.0; source in the linked package). Dependency licenses are served at `/assets/licenses.txt`.
+
 ## Receiver storage limit
 
 Add `-max-storage 100G` to a continuous receiver to keep up to 100 GiB of completed backups. Use `UNCHAINED_MAX_STORAGE=100G` or `max-storage=100G` in a config file. Values are integer bytes with optional `K`, `M`, or `G` suffixes (powers of 1024). Zero (default) disables cleanup. This option cannot be combined with `-route`.

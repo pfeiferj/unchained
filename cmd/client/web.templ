@@ -1,0 +1,114 @@
+package main
+
+import (
+	"fmt"
+	"strconv"
+)
+
+func readableSize(n int64) string {
+	for i, unit := range []string{"GiB", "MiB", "KiB"} {
+		scale := int64(1) << (30 - i*10)
+		if n >= scale {
+			return fmt.Sprintf("%.1f %s", float64(n)/float64(scale), unit)
+		}
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
+templ shell(title string) {
+	<!DOCTYPE html>
+	<html lang="en" data-theme="dark">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false}'/>
+			<title>{ title } · Unchained</title>
+			<link rel="stylesheet" href="/assets/daisyui.css"/>
+			<link rel="stylesheet" href="/assets/site.css"/>
+			<script src="/assets/htmx.js" defer></script>
+		</head>
+		<body>
+			<header><a href="/">◈ Unchained</a><span class="badge badge-outline">Local receiver</span></header>
+			<main>
+				{ children... }
+			</main>
+			<footer>Unchained · <a href="/assets/licenses.txt">Software licenses</a></footer>
+		</body>
+	</html>
+}
+
+templ libraryPage(rows []routeSummary, total int64) {
+	@shell("Routes") {
+		<div class="line"><h1>Routes</h1><a href="/" class="btn btn-sm">Refresh</a></div>
+		<p>{ fmt.Sprintf("%d routes · %s stored locally",len(rows),readableSize(total)) }</p>
+		<section class="card">
+			if len(rows)==0 {
+				<p>No routes yet. Completed segments will appear here after sync.</p>
+			}
+			for _, row := range rows {
+				<a class="route" href={ templ.URL(routeURL("/route", row.ID)) }>
+					<strong>{ row.ID }</strong><span>{ fmt.Sprintf("%d segments · %d files",row.Segments,row.Files) }</span><b>{ readableSize(row.Bytes) } ›</b>
+				</a>
+			}
+		</section>
+	}
+}
+
+templ routePage(v routeView) {
+	@shell(v.ID) {
+		<a class="link" href="/">← All routes</a>
+		<h1>{ v.ID }</h1>
+		<p>{ fmt.Sprintf("%d segments · %d files · %s",v.Segments,v.Files,readableSize(v.Bytes)) }</p>
+		if len(v.clips)>0 {
+			<section class="card">
+				<div class="line">
+					<select id="camera" class="select" aria-label="Camera">
+						for _, file := range priority {
+							if len(v.clips[file])>0 {
+								<option>{ file }</option>
+							}
+						}
+					</select>
+					<select class="select" id="segment" aria-label="Segment"></select>
+					<button class="btn btn-primary" id="play">Watch</button>
+				</div>
+				for _, file := range priority {
+					for _, c := range v.clips[file] {
+						<span hidden data-camera={ file } data-url={ c.url } data-segment={ strconv.FormatUint(c.segment, 10) }></span>
+					}
+				}
+				<video controls playsinline muted></video>
+				<small role="status" id="message">Playback continues through available segments. HEVC needs browser support.</small>
+				<script src="/assets/player.js" type="module"></script>
+			</section>
+		} else {
+			<p>No local video. Request a camera file below.</p>
+		}
+		<div class="line"><h2>Route files</h2><a class="btn btn-sm" href={ templ.URL(routeURL("/route", v.ID)) }>Refresh player</a></div>
+		<p>Request one file type across this route at the next sender connection. Defaults stay unchanged.</p>
+		@filePanel(v)
+	}
+}
+
+templ filePanel(v routeView) {
+	<section id="files" class="card" hx-get={ routeURL("/files", v.ID) } hx-trigger="every 8s" hx-swap="outerHTML">
+		for _, file := range priority {
+			{{ status := v.status[v.ID+"/"+file] }}
+			<div class="line file">
+				<div>
+					<strong>{ file }</strong>
+					if v.defaults[file] {
+						<small>· Default</small>
+					}
+					<div>{ fmt.Sprintf("%d of %d segments",v.counts[file],v.Segments) }</div>
+				</div>
+				<span role="status">{ status }</span>
+				if v.counts[file]<v.Segments {
+					<button class="btn btn-outline btn-sm" hx-post={ routeURL("/request", v.ID) } hx-target="#files" hx-swap="outerHTML" name="file" value={ file } disabled?={ status=="Queued" || status=="Syncing" }>Request</button>
+				} else {
+					<span class="badge badge-success">Local</span>
+				}
+			</div>
+		}
+	</section>
+}

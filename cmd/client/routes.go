@@ -160,6 +160,10 @@ func (l *link) receiveRoutes(out io.Writer) error {
 }
 
 func (l *link) finishStatus(route, status string, matched bool) error {
+	if l.job != nil {
+		l.job.complete(status, matched)
+		return l.finishReceive(false)
+	}
 	wait := route != "" && (!matched || status != complete)
 	if wait {
 		log.Printf("route %s: %s; waiting for next scan", route, status)

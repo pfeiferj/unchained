@@ -21,6 +21,8 @@ import (
 )
 
 type config struct {
+	webAddr                  string
+	requests                 *requestQueue
 	device                   *device
 	pairCredential           string
 	pairing                  *sshPairing
@@ -144,6 +146,7 @@ func readSignal(body io.Reader) ([]byte, error) {
 }
 
 type link struct {
+	job         *webRequest
 	storage     *storageLimit
 	sharedLimit *rate.Limiter
 	limiter     *rate.Limiter

@@ -70,6 +70,11 @@ func (c *config) prepareDir(mode string) {
 	}
 }
 
+func (c *config) receiverFlags() {
+	flag.Var(&c.maxStorage, "max-storage", "receiver backup bytes, optional K/M/G suffix (zero unlimited); deletes oldest files first")
+	flag.StringVar(&c.webAddr, "web", "", "receiver web UI loopback address (e.g. 127.0.0.1:8080)")
+}
+
 func main() {
 	var c config
 	var pairing pairingOptions
@@ -91,7 +96,7 @@ func main() {
 	flag.BoolVar(&c.list, "list-routes", false, "list routes and exit without downloading")
 	flag.DurationVar(&c.routeTimeout, "route-timeout", 0, "overall deadline for -route or -list-routes (zero waits indefinitely)")
 	flag.Var(&c.bandwidth, "bandwidth-limit", "payload bytes per second, optional K/M/G suffix (zero unlimited)")
-	flag.Var(&c.maxStorage, "max-storage", "receiver backup bytes, optional K/M/G suffix (zero unlimited); deletes oldest files first")
+	c.receiverFlags()
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 	if err := flagenv.Apply(flag.CommandLine, "client"); err != nil {
@@ -163,6 +168,21 @@ func (c config) run(send bool, interval time.Duration, cacheFile string) error {
 			return err
 		}
 		defer cleanup()
+	}
+	return c.runSessions(ctx, send, interval)
+}
+
+func (c config) runSessions(ctx context.Context, send bool, interval time.Duration) error {
+	if c.webAddr != "" {
+		if c.stopAfterAttempt(send, interval) {
+			return fmt.Errorf("-web requires a continuous receiver")
+		}
+		ui, err := startReceiverUI(c)
+		if err != nil {
+			return err
+		}
+		defer ui.close()
+		c.requests = &ui.requests
 	}
 	err := c.loop(ctx, send, interval)
 	if ctx.Err() == context.DeadlineExceeded {
@@ -256,9 +276,7 @@ func (c *config) validate(mode string, interval time.Duration) {
 		log.Fatal(err)
 	}
 	c.validateRoutes(mode)
-	if c.maxStorage > 0 && (mode != receiveMode || c.route != "") {
-		log.Fatal("-max-storage requires receive mode without -route")
-	}
+	c.validateReceiver(mode)
 	if c.maxReceivers < 1 || c.maxReceivers > 8 {
 		log.Fatal("-max-receivers must be between 1 and 8")
 	}
@@ -271,6 +289,15 @@ func (c *config) validate(mode string, interval time.Duration) {
 	}
 	if c.age < 0 || interval < 0 {
 		log.Fatal("durations cannot be negative")
+	}
+}
+
+func (c config) validateReceiver(mode string) {
+	if c.webAddr != "" && (mode != receiveMode || c.list || c.route != "") {
+		log.Fatal("-web requires receive mode without -route or -list-routes")
+	}
+	if c.maxStorage > 0 && (mode != receiveMode || c.route != "") {
+		log.Fatal("-max-storage requires receive mode without -route")
 	}
 }
 

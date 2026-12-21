@@ -13,6 +13,17 @@ FILES = $(patsubst %-windows-amd64,%-windows-amd64.exe,$(ASSETS))
 
 all: build comma
 
+.PHONY: ui
+ui:
+	$(GO) run github.com/a-h/templ/cmd/templ@v0.3.960 fmt cmd/client/web.templ
+	$(GO) run github.com/a-h/templ/cmd/templ@v0.3.960 generate -path cmd/client
+	npm install --prefix build/ui --no-audit --no-fund --ignore-scripts htmx.org@2.0.11 daisyui@5.8.3 mediabunny@1.66.8 esbuild@0.28.2
+	cp cmd/client/player.js build/ui/player.js
+	build/ui/node_modules/.bin/esbuild build/ui/player.js --bundle --minify --format=esm --outfile=cmd/client/assets/player.js
+	cp build/ui/node_modules/htmx.org/dist/htmx.min.js cmd/client/assets/htmx.js
+	cp build/ui/node_modules/daisyui/daisyui.css cmd/client/assets/
+	(for pkg in htmx.org daisyui mediabunny; do echo "$$pkg"; cat build/ui/node_modules/$$pkg/LICENSE; echo; done) > cmd/client/assets/licenses.txt
+
 .PHONY: docker docker-client docker-server
 docker: docker-client docker-server
 

@@ -1,0 +1,17 @@
+body { margin: auto; max-width: 62rem; padding: 0 5vw; font: 1rem/1.5 system-ui,sans-serif; }
+header, footer, .line, .route { display:flex; align-items:center; justify-content:space-between; gap:.8rem; flex-wrap:wrap; }
+header { padding:1.6rem 0; font-size:1.2rem; font-weight:700; margin-bottom:2rem; border-bottom:1px solid #ffffff26; }
+h1 { font-size:clamp(1.5rem,4vw,2.3rem); margin:.3rem 0; letter-spacing:-.03em; overflow-wrap:anywhere; }
+h2 { font-size:1.3rem; margin:0; }
+header a, .route b, .link { color:#73dfce; text-decoration:none; }
+p, small, footer, .route span, .file div div { color:#adbaca; margin:.4rem 0; }
+.card { padding:1rem; background:var(--color-base-200); margin:1.4rem 0 2rem; }
+.route, .file { padding:1rem .5rem; font-variant-numeric:tabular-nums; }
+.route { color:inherit; text-decoration:none; overflow-wrap:anywhere; }
+.route:hover { background:var(--color-base-300); }
+.route + .route, .file + .file { border-top:1px solid #ffffff1c; }
+.route strong, .file>div { flex:1; min-width:min(100%,15rem); }
+.route b { min-width:7rem; text-align:right; }
+.select { width:auto; flex:1; }
+video { width:100%; max-height:65vh; background:#090c10; margin:1rem 0; border-radius:.6rem; }
+footer { justify-content:center; font-size:.8rem; padding:1rem; }

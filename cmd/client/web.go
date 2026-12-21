@@ -1,0 +1,276 @@
+package main
+
+import (
+	"cmp"
+	"embed"
+	"fmt"
+	"log"
+	"maps"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/a-h/templ"
+)
+
+//go:embed assets/*
+var webAssets embed.FS
+
+type webRequest struct {
+	route, file, result string
+	blocked             bool
+}
+
+func (j *webRequest) complete(status string, matched bool) {
+	j.result = status
+	if j.blocked {
+		j.result = "Limited by storage policy"
+	} else if status == complete && !matched {
+		j.result = unavailable
+	}
+}
+
+const (
+	queued  = "Queued"
+	syncing = "Syncing"
+)
+
+type requestQueue struct {
+	mu      sync.Mutex
+	pending []*webRequest
+	status  map[string]string
+}
+
+func (q *requestQueue) enqueue(route, file string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	key := route + "/" + file
+	if q.status[key] == queued || q.status[key] == syncing {
+		return true
+	}
+	if len(q.pending) >= 32 {
+		return false
+	}
+	if q.status == nil {
+		q.status = make(map[string]string)
+	}
+	q.pending = append(q.pending, &webRequest{route: route, file: file})
+	q.status[key] = queued
+	return true
+}
+
+func (q *requestQueue) take() *webRequest {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.pending) == 0 {
+		return nil
+	}
+	job := q.pending[0]
+	q.pending = q.pending[1:]
+	q.status[job.route+"/"+job.file] = syncing
+	return job
+}
+
+func (q *requestQueue) finish(job *webRequest) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.status[job.route+"/"+job.file] = cmp.Or(job.result, "Transfer failed")
+}
+
+type receiverUI struct {
+	server   *http.Server
+	root     *os.Root
+	defaults fileSet
+	requests requestQueue
+}
+
+func startReceiverUI(c config) (*receiverUI, error) {
+	addr, err := net.ResolveTCPAddr("tcp", c.webAddr)
+	if err != nil || !addr.IP.IsLoopback() {
+		return nil, fmt.Errorf("-web requires a loopback address such as 127.0.0.1:8080")
+	}
+	root, err := os.OpenRoot(c.dir)
+	if err != nil {
+		return nil, err
+	}
+	ln, err := net.ListenTCP("tcp", addr)
+	if err != nil {
+		closeLogged(root)
+		return nil, err
+	}
+	u := &receiverUI{root: root, defaults: c.files}
+	host := ln.Addr().String()
+	u.server = &http.Server{Handler: u.handler(host), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+	log.Printf("receiver UI: http://%s", host)
+	go func() {
+		if err := u.server.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Printf("receiver UI: %v", err)
+		}
+	}()
+	return u, nil
+}
+
+func (u *receiverUI) close() {
+	closeLogged(u.server)
+	closeLogged(u.root)
+}
+
+func (u *receiverUI) handler(host string) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("GET /assets/", http.FileServerFS(webAssets))
+	mux.HandleFunc("GET /{$}", u.library)
+	mux.HandleFunc("GET /route", u.route)
+	mux.HandleFunc("GET /files", u.route)
+	mux.HandleFunc("POST /request", u.route)
+	mux.HandleFunc("GET /media", u.media)
+	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != host {
+			http.Error(w, "Invalid host", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-store")
+		mux.ServeHTTP(w, r)
+	}))
+}
+
+func renderUI(w http.ResponseWriter, r *http.Request, component templ.Component) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := component.Render(r.Context(), w); err != nil {
+		log.Printf("render UI: %v", err)
+	}
+}
+
+func (u *receiverUI) library(w http.ResponseWriter, r *http.Request) {
+	all, _ := parseFiles(defaultFiles)
+	routes, err := (selection{Files: all}).scan(r.Context(), u.root, time.Now())
+	if err != nil {
+		http.Error(w, "Cannot read library", 500)
+		return
+	}
+	var rows []routeSummary
+	var total int64
+	for _, id := range slices.Sorted(maps.Keys(routes)) {
+		row := routes[id].routeSummary
+		if row.Files == 0 {
+			continue
+		}
+		rows = append(rows, row)
+		total += row.Bytes
+	}
+	slices.Reverse(rows)
+	renderUI(w, r, libraryPage(rows, total))
+}
+
+type clip struct {
+	segment uint64
+	url     string
+}
+
+type routeView struct {
+	routeSummary
+	counts   map[string]int
+	clips    map[string][]clip
+	defaults fileSet
+	status   map[string]string
+}
+
+func routeURL(path, id string) string { return path + "?id=" + url.QueryEscape(id) }
+
+func (u *receiverUI) route(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	all, _ := parseFiles(defaultFiles)
+	s := selection{Route: id, Files: all}
+	if id == "" || s.validate() != nil {
+		http.NotFound(w, r)
+		return
+	}
+	routes, err := s.scan(r.Context(), u.root, time.Now())
+	if err != nil {
+		http.Error(w, "Cannot read route", 500)
+		return
+	}
+	inv := routes[id]
+	if inv == nil || inv.Files == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, 1024)
+		file := r.PostFormValue("file")
+		if !all[file] {
+			http.Error(w, "Invalid file", 400)
+			return
+		}
+		if !u.requests.enqueue(id, file) {
+			http.Error(w, "Queue full", http.StatusTooManyRequests)
+			return
+		}
+	}
+	v := u.view(inv)
+	if r.URL.Path == "/route" {
+		renderUI(w, r, routePage(v))
+		return
+	}
+	renderUI(w, r, filePanel(v))
+}
+
+func (u *receiverUI) view(inv *inventory) routeView {
+	v := routeView{routeSummary: inv.routeSummary, defaults: u.defaults, counts: map[string]int{}, clips: map[string][]clip{}}
+	u.requests.mu.Lock()
+	v.status = maps.Clone(u.requests.status)
+	u.requests.mu.Unlock()
+	for name := range inv.stamps {
+		dir, file, _ := strings.Cut(name, "/")
+		v.counts[file]++
+		if camera(file) {
+			v.clips[file] = append(v.clips[file], clip{newCandidate(dir).segment, "/media?dir=" + url.QueryEscape(dir) + "&file=" + url.QueryEscape(file)})
+		}
+	}
+	for _, clips := range v.clips {
+		slices.SortFunc(clips, func(a, b clip) int { return cmp.Compare(a.segment, b.segment) })
+	}
+	return v
+}
+
+func camera(file string) bool {
+	return file == "qcamera.ts" || (strings.HasSuffix(file, ".hevc") && slices.Contains(priority, file))
+}
+
+func (u *receiverUI) media(w http.ResponseWriter, r *http.Request) {
+	dir, file := r.URL.Query().Get("dir"), r.URL.Query().Get("file")
+	if !camera(file) || filepath.Base(dir) != dir || strings.ContainsAny(dir, `/\`) || !matchesRoute(dir, newCandidate(dir).route) {
+		http.NotFound(w, r)
+		return
+	}
+	info, err := u.root.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	name := filepath.Join(dir, file)
+	info, err = u.root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := u.root.Open(name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer closeLogged(f)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(w, r, file, info.ModTime(), f)
+}

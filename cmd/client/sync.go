@@ -201,6 +201,11 @@ func matchesRoute(path, route string) bool {
 }
 
 func (l *link) receive(c config) error {
+	if job := c.requests.take(); job != nil {
+		l.job = job
+		defer c.requests.finish(job)
+		c.route, c.files = job.route, fileSet{job.file: true}
+	}
 	request, err := json.Marshal(syncRequest{selection{c.route, c.files, c.order}, c.list, c.bandwidth})
 	if err != nil {
 		return err
@@ -289,6 +294,14 @@ func (l *link) alreadyStored(root *os.Root, name string, h header) (bool, error)
 	return bytes.Equal(hash, h.Hash), err
 }
 
+func (l *link) acceptOffer(h header) bool {
+	ok := l.storage.accepts(h.Path, h.Size)
+	if !ok && l.job != nil {
+		l.job.blocked = true
+	}
+	return ok
+}
+
 func (l *link) store(root *os.Root, h header, files fileSet) error {
 	name, err := filepath.Localize(h.Path)
 	if err != nil || name == "." || h.Size < 0 || len(h.Hash) != sha256.Size {
@@ -302,7 +315,7 @@ func (l *link) store(root *os.Root, h header, files fileSet) error {
 	if err != nil {
 		return err
 	}
-	if same || !l.storage.accepts(h.Path, h.Size) {
+	if same || !l.acceptOffer(h) {
 		l.progress.skipped++
 		return l.write([]byte("skip"))
 	}
