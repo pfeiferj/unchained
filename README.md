@@ -277,7 +277,15 @@ Add `-web 127.0.0.1:8080` to your continuous receiver and open <http://127.0.0.1
   -files qlog.zst,rlog.zst,qcamera.ts -web 127.0.0.1:8080
 ```
 
-The UI is off by default. It accepts loopback addresses only and has no login. Other users on the same host can see camera footage and request files. Do not expose it publicly. Use the exact URL printed by the client.
+The UI is off by default and accepts loopback addresses only. Use the exact URL printed by the client. Without a password, other users on the same host can see camera footage and request files.
+
+**Optional login:** Add `-web-password-file "$HOME/.unchained-web-password"` to the receiver command. Store one strong, unique password in that file, outside the backup directory. For example, create a new private file in Bash:
+
+```bash
+(umask 077; set -C; read -rs -p 'Receiver password: ' pw && printf '%s\n' "$pw" > "$HOME/.unchained-web-password")
+```
+
+The receiver reads the password at startup and refuses to start if the specified file is missing, blank or malformed. Sign in with the password alone. Sessions expire after 12 hours, on **Sign out**, or when the receiver restarts. Restart after changing the file. Login does not add TLS: keep the UI private and use a trusted host, since browsers share cookies across ports on the same hostname.
 
 - Browse locally backed-up routes, segment counts, file coverage and sizes. Select a camera and starting segment, then **Watch**. Playback advances through available segments. Each segment is loaded and repackaged into MP4 in the browser, not transcoded. Raw `.hevc` cameras assume 20 fps and require browser and device HEVC support. Try `qcamera.ts` if unavailable.
 - Choose **Request** beside `fcamera.hevc` to fetch that file type across one route, without changing `-files`. The receiver uses one connected session per queued request, then resumes normal sync. Sender permissions, availability and `-max-storage` still apply. Requests are held in memory; retry incomplete requests manually. The file panel updates automatically; **Refresh player** picks up new footage.

@@ -15,7 +15,21 @@ func readableSize(n int64) string {
 	return fmt.Sprintf("%d B", n)
 }
 
-templ shell(title string) {
+templ loginPage(message string) {
+	@shell("Sign in", false) {
+		<form class="card" method="post" action="/login" style="max-width:26rem;margin:4rem auto;gap:1rem">
+			<h1>Sign in</h1>
+			<label for="password">Receiver password</label>
+			<input class="input" style="width:100%" id="password" name="password" type="password" autocomplete="current-password" required autofocus/>
+			if message != "" {
+				<div class="alert alert-error" role="alert">{ message }</div>
+			}
+			<button class="btn btn-primary" type="submit">Sign in</button>
+		</form>
+	}
+}
+
+templ shell(title string, signedIn bool) {
 	<!DOCTYPE html>
 	<html lang="en" data-theme="dark">
 		<head>
@@ -28,7 +42,14 @@ templ shell(title string) {
 			<script src="/assets/htmx.js" defer></script>
 		</head>
 		<body>
-			<header><a href="/">◈ Unchained</a><span class="badge badge-outline">Local receiver</span></header>
+			<header>
+				<a href="/">◈ Unchained</a>
+				if signedIn {
+					<form method="post" action="/logout"><button class="btn btn-sm" type="submit">Sign out</button></form>
+				} else {
+					<span class="badge badge-outline">Local receiver</span>
+				}
+			</header>
 			<main>
 				{ children... }
 			</main>
@@ -37,8 +58,8 @@ templ shell(title string) {
 	</html>
 }
 
-templ libraryPage(rows []routeSummary, total int64) {
-	@shell("Routes") {
+templ libraryPage(rows []routeSummary, total int64, signedIn bool) {
+	@shell("Routes", signedIn) {
 		<div class="line"><h1>Routes</h1><a href="/" class="btn btn-sm">Refresh</a></div>
 		<p>{ fmt.Sprintf("%d routes · %s stored locally",len(rows),readableSize(total)) }</p>
 		<section class="card">
@@ -54,8 +75,8 @@ templ libraryPage(rows []routeSummary, total int64) {
 	}
 }
 
-templ routePage(v routeView) {
-	@shell(v.ID) {
+templ routePage(v routeView, signedIn bool) {
+	@shell(v.ID, signedIn) {
 		<a class="link" href="/">← All routes</a>
 		<h1>{ v.ID }</h1>
 		<p>{ fmt.Sprintf("%d segments · %d files · %s",v.Segments,v.Files,readableSize(v.Bytes)) }</p>

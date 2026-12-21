@@ -72,6 +72,7 @@ func (c *config) prepareDir(mode string) {
 
 func (c *config) receiverFlags() {
 	flag.Var(&c.maxStorage, "max-storage", "receiver backup bytes, optional K/M/G suffix (zero unlimited); deletes oldest files first")
+	flag.StringVar(&c.webPasswordFile, "web-password-file", "", "require login with the password in this file")
 	flag.StringVar(&c.webAddr, "web", "", "receiver web UI loopback address (e.g. 127.0.0.1:8080)")
 }
 
@@ -293,6 +294,9 @@ func (c *config) validate(mode string, interval time.Duration) {
 }
 
 func (c config) validateReceiver(mode string) {
+	if c.webPasswordFile != "" && c.webAddr == "" {
+		log.Fatal("-web-password-file requires -web")
+	}
 	if c.webAddr != "" && (mode != receiveMode || c.list || c.route != "") {
 		log.Fatal("-web requires receive mode without -route or -list-routes")
 	}

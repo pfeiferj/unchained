@@ -87,6 +87,7 @@ func (q *requestQueue) finish(job *webRequest) {
 }
 
 type receiverUI struct {
+	auth     *webAuth
 	server   *http.Server
 	root     *os.Root
 	defaults fileSet
@@ -98,6 +99,10 @@ func startReceiverUI(c config) (*receiverUI, error) {
 	if err != nil || !addr.IP.IsLoopback() {
 		return nil, fmt.Errorf("-web requires a loopback address such as 127.0.0.1:8080")
 	}
+	auth, err := loadWebAuth(c.webPasswordFile)
+	if err != nil {
+		return nil, err
+	}
 	root, err := os.OpenRoot(c.dir)
 	if err != nil {
 		return nil, err
@@ -107,7 +112,7 @@ func startReceiverUI(c config) (*receiverUI, error) {
 		closeLogged(root)
 		return nil, err
 	}
-	u := &receiverUI{root: root, defaults: c.files}
+	u := &receiverUI{root: root, defaults: c.files, auth: auth}
 	host := ln.Addr().String()
 	u.server = &http.Server{Handler: u.handler(host), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	log.Printf("receiver UI: http://%s", host)
@@ -126,7 +131,16 @@ func (u *receiverUI) close() {
 
 func (u *receiverUI) handler(host string) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /assets/", http.FileServerFS(webAssets))
+	public := http.NewServeMux()
+	public.Handle("GET /assets/", http.FileServerFS(webAssets))
+	if u.auth != nil {
+		public.HandleFunc("GET /login", u.auth.login)
+		public.HandleFunc("POST /login", u.auth.login)
+		mux.HandleFunc("POST /logout", u.auth.logout)
+		public.Handle("/", u.auth.protect(mux))
+	} else {
+		public.Handle("/", mux)
+	}
 	mux.HandleFunc("GET /{$}", u.library)
 	mux.HandleFunc("GET /route", u.route)
 	mux.HandleFunc("GET /files", u.route)
@@ -137,11 +151,11 @@ func (u *receiverUI) handler(host string) http.Handler {
 			http.Error(w, "Invalid host", http.StatusForbidden)
 			return
 		}
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
-		mux.ServeHTTP(w, r)
+		public.ServeHTTP(w, r)
 	}))
 }
 
@@ -170,7 +184,7 @@ func (u *receiverUI) library(w http.ResponseWriter, r *http.Request) {
 		total += row.Bytes
 	}
 	slices.Reverse(rows)
-	renderUI(w, r, libraryPage(rows, total))
+	renderUI(w, r, libraryPage(rows, total, u.auth != nil))
 }
 
 type clip struct {
@@ -220,7 +234,7 @@ func (u *receiverUI) route(w http.ResponseWriter, r *http.Request) {
 	}
 	v := u.view(inv)
 	if r.URL.Path == "/route" {
-		renderUI(w, r, routePage(v))
+		renderUI(w, r, routePage(v, u.auth != nil))
 		return
 	}
 	renderUI(w, r, filePanel(v))
