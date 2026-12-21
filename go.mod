@@ -6,7 +6,7 @@ require (
 	capnproto.org/go/capnp/v3 v3.1.0-alpha.2
 	github.com/a-h/templ v0.3.960
 	github.com/godbus/dbus/v5 v5.2.2
-	github.com/klauspost/compress v1.18.5
+	github.com/klauspost/compress v1.20.2
 	github.com/pion/stun/v4 v4.0.1
 	github.com/pion/webrtc/v4 v4.2.30
 	github.com/schollz/pake/v3 v3.2.2

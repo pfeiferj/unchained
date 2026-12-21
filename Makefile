@@ -55,7 +55,11 @@ $(FILES):
 	CGO_ENABLED=0 GOOS=$(word 3,$(subst -, ,$@)) GOARCH=$(word 4,$(subst -, ,$(basename $@))) \
 		$(BUILD) -o $(DIST)/$@ ./cmd/$(word 2,$(subst -, ,$@))
 
-check: test race vet lint
+.PHONY: vuln
+check: test race vet lint vuln
+
+vuln:
+	$(GO) run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
 test:
 	$(GO) test ./...

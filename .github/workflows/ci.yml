@@ -20,7 +20,7 @@ jobs:
           version: v2.15.0
           args: --config .golangci.yml
       - run: make test race vet comma
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - run: make vuln
       - run: docker compose config -q
       - run: make docker
       - name: Check image entrypoints and build metadata
