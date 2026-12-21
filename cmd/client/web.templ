@@ -101,6 +101,24 @@ templ routePage(v routeView, signedIn bool) {
 				}
 				<video controls playsinline muted></video>
 				<small role="status" id="message">Playback continues through available segments. HEVC needs browser support.</small>
+				<details>
+					<summary class="btn btn-outline btn-sm">Create clip</summary>
+					<form id="clip" data-route={ v.ID }>
+						<p>Choose seconds within each segment, or mark the current playback position. Leave the end time blank for the entire last segment.</p>
+						<fieldset>
+							for _, edge := range []string{"Start", "End"} {
+								<div class="line">
+									<strong>{ edge }</strong>
+									<select class="select select-sm" id={ edge + "Segment" } aria-label={ edge + " segment" }></select>
+									<input class="input input-sm" style="width:8rem" id={ edge + "Time" } aria-label={ edge + " seconds" } type="number" min="0" step="any" placeholder="Seconds"/>
+									<button class="btn btn-sm" type="button" id={ "mark" + edge }>Mark { edge }</button>
+								</div>
+							}
+							<button class="btn btn-primary" type="submit">Download clip</button>
+						</fieldset>
+						<small id="clipStatus" role="status"></small>
+					</form>
+				</details>
 				<script src="/assets/player.js" type="module"></script>
 			</section>
 		} else {
