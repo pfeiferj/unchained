@@ -38,6 +38,41 @@ func setupWebFiles(t *testing.T, dst, src string) {
 	}
 }
 
+func TestWebDownload(t *testing.T) {
+	dir := t.TempDir()
+	setupWebFiles(t, dir, t.TempDir())
+	if err := os.WriteFile(filepath.Join(dir, "a--0", uiLog), []byte("sample"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeLogged(root)
+	u := receiverUI{root: root}
+	h := u.handler("localhost")
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://localhost"+path, nil))
+		return w
+	}
+	panel := get("/files?id=a").Body.String()
+	for _, file := range []string{uiLog, "qcamera.ts"} {
+		if !strings.Contains(panel, "Download "+file) {
+			t.Errorf("missing download for %s", file)
+		}
+		w := get("/download?dir=a--0&file=" + file)
+		if w.Code != http.StatusOK || w.Body.String() != "sample" || w.Header().Get("Content-Disposition") != "attachment; filename=a--0--"+file {
+			t.Errorf("invalid download for %s: %d %v", file, w.Code, w.Header())
+		}
+	}
+	for _, path := range []string{"/media?dir=a--0&file=qlog.zst", "/download?dir=a--0&file=" + uiLog + partialSuffix, "/download?dir=../a--0&file=qlog.zst"} {
+		if get(path).Code != http.StatusNotFound {
+			t.Errorf("unexpected access to %s", path)
+		}
+	}
+}
+
 func TestReceiverUI(t *testing.T) {
 	dst, src := t.TempDir(), t.TempDir()
 	setupWebFiles(t, dst, src)

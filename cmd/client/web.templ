@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"strconv"
 )
 
@@ -95,7 +96,7 @@ templ routePage(v routeView, signedIn bool) {
 				</div>
 				for _, file := range priority {
 					for _, c := range v.clips[file] {
-						<span hidden data-camera={ file } data-url={ c.url } data-segment={ strconv.FormatUint(c.segment, 10) }></span>
+						<span hidden data-camera={ file } data-url={ "/media?dir=" + url.QueryEscape(c.dir) + "&file=" + url.QueryEscape(file) } data-segment={ strconv.FormatUint(c.segment, 10) }></span>
 					}
 				}
 				<video controls playsinline muted></video>
@@ -113,18 +114,35 @@ templ routePage(v routeView, signedIn bool) {
 
 templ filePanel(v routeView) {
 	<section id="files" class="card" hx-get={ routeURL("/files", v.ID) } hx-trigger="every 8s" hx-swap="outerHTML">
+		<div class="line">
+			<a class="btn btn-primary btn-sm" href={ templ.URL(routeURL("/archive", v.ID)) }>Download route ZIP</a>
+			<small>Includes all completed local files.</small>
+		</div>
 		for _, file := range priority {
 			{{ status := v.status[v.ID+"/"+file] }}
+			{{ local := v.files[file] }}
 			<div class="line file">
 				<div>
 					<strong>{ file }</strong>
 					if v.defaults[file] {
 						<small>· Default</small>
 					}
-					<div>{ fmt.Sprintf("%d of %d segments",v.counts[file],v.Segments) }</div>
+					<div>{ fmt.Sprintf("%d of %d segments",len(local),v.Segments) }</div>
 				</div>
 				<span role="status">{ status }</span>
-				if v.counts[file]<v.Segments {
+				if len(local)>0 {
+					<a class="btn btn-outline btn-sm" href={ templ.URL(routeURL("/archive", v.ID) + "&file=" + url.QueryEscape(file)) } aria-label={ "Download all segments of " + file + " as ZIP" }>All segments ZIP</a>
+					<form class="line" method="get" action="/download" hx-preserve="true" id={ fmt.Sprintf("download-%x-%d", file, len(local)) }>
+						<input type="hidden" name="file" value={ file }/>
+						<select class="select select-sm" name="dir" aria-label={ "Segment for " + file }>
+							for _, item := range local {
+								<option value={ item.dir }>{ fmt.Sprintf("Segment %d",item.segment) }</option>
+							}
+						</select>
+						<button class="btn btn-sm" type="submit" aria-label={ "Download " + file }>Download</button>
+					</form>
+				}
+				if len(local)<v.Segments {
 					<button class="btn btn-outline btn-sm" hx-post={ routeURL("/request", v.ID) } hx-target="#files" hx-swap="outerHTML" name="file" value={ file } disabled?={ status=="Queued" || status=="Syncing" }>Request</button>
 				} else {
 					<span class="badge badge-success">Local</span>

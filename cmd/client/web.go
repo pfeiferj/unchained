@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -145,7 +146,9 @@ func (u *receiverUI) handler(host string) http.Handler {
 	mux.HandleFunc("GET /route", u.route)
 	mux.HandleFunc("GET /files", u.route)
 	mux.HandleFunc("POST /request", u.route)
-	mux.HandleFunc("GET /media", u.media)
+	mux.HandleFunc("GET /media", u.serveFile)
+	mux.HandleFunc("GET /download", u.serveFile)
+	mux.HandleFunc("GET /archive", u.archive)
 	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host {
 			http.Error(w, "Invalid host", http.StatusForbidden)
@@ -189,12 +192,12 @@ func (u *receiverUI) library(w http.ResponseWriter, r *http.Request) {
 
 type clip struct {
 	segment uint64
-	url     string
+	dir     string
 }
 
 type routeView struct {
 	routeSummary
-	counts   map[string]int
+	files    map[string][]clip
 	clips    map[string][]clip
 	defaults fileSet
 	status   map[string]string
@@ -202,22 +205,30 @@ type routeView struct {
 
 func routeURL(path, id string) string { return path + "?id=" + url.QueryEscape(id) }
 
-func (u *receiverUI) route(w http.ResponseWriter, r *http.Request) {
-	id := r.URL.Query().Get("id")
-	all, _ := parseFiles(defaultFiles)
-	s := selection{Route: id, Files: all}
+func (u *receiverUI) inventory(w http.ResponseWriter, r *http.Request, s selection) *inventory {
+	id := s.Route
 	if id == "" || s.validate() != nil {
 		http.NotFound(w, r)
-		return
+		return nil
 	}
 	routes, err := s.scan(r.Context(), u.root, time.Now())
 	if err != nil {
 		http.Error(w, "Cannot read route", 500)
-		return
+		return nil
 	}
 	inv := routes[id]
 	if inv == nil || inv.Files == 0 {
 		http.NotFound(w, r)
+		return nil
+	}
+	return inv
+}
+
+func (u *receiverUI) route(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	all, _ := parseFiles(defaultFiles)
+	inv := u.inventory(w, r, selection{Route: id, Files: all})
+	if inv == nil {
 		return
 	}
 	if r.Method == http.MethodPost {
@@ -241,19 +252,19 @@ func (u *receiverUI) route(w http.ResponseWriter, r *http.Request) {
 }
 
 func (u *receiverUI) view(inv *inventory) routeView {
-	v := routeView{routeSummary: inv.routeSummary, defaults: u.defaults, counts: map[string]int{}, clips: map[string][]clip{}}
+	v := routeView{routeSummary: inv.routeSummary, defaults: u.defaults, files: map[string][]clip{}, clips: map[string][]clip{}}
 	u.requests.mu.Lock()
 	v.status = maps.Clone(u.requests.status)
 	u.requests.mu.Unlock()
 	for name := range inv.stamps {
 		dir, file, _ := strings.Cut(name, "/")
-		v.counts[file]++
-		if camera(file) {
-			v.clips[file] = append(v.clips[file], clip{newCandidate(dir).segment, "/media?dir=" + url.QueryEscape(dir) + "&file=" + url.QueryEscape(file)})
-		}
+		v.files[file] = append(v.files[file], clip{newCandidate(dir).segment, dir})
 	}
-	for _, clips := range v.clips {
+	for file, clips := range v.files {
 		slices.SortFunc(clips, func(a, b clip) int { return cmp.Compare(a.segment, b.segment) })
+		if camera(file) {
+			v.clips[file] = clips
+		}
 	}
 	return v
 }
@@ -262,29 +273,29 @@ func camera(file string) bool {
 	return file == "qcamera.ts" || (strings.HasSuffix(file, ".hevc") && slices.Contains(priority, file))
 }
 
-func (u *receiverUI) media(w http.ResponseWriter, r *http.Request) {
+func validWebFile(dir, file string, download bool) bool {
+	if filepath.Base(dir) != dir || strings.ContainsAny(dir, `/\`) || !matchesRoute(dir, newCandidate(dir).route) {
+		return false
+	}
+	return camera(file) || (download && slices.Contains(priority, file))
+}
+
+func (u *receiverUI) serveFile(w http.ResponseWriter, r *http.Request) {
 	dir, file := r.URL.Query().Get("dir"), r.URL.Query().Get("file")
-	if !camera(file) || filepath.Base(dir) != dir || strings.ContainsAny(dir, `/\`) || !matchesRoute(dir, newCandidate(dir).route) {
+	download := r.URL.Path == "/download"
+	if !validWebFile(dir, file, download) {
 		http.NotFound(w, r)
 		return
 	}
-	info, err := u.root.Lstat(dir)
-	if err != nil || !info.IsDir() {
-		http.NotFound(w, r)
-		return
-	}
-	name := filepath.Join(dir, file)
-	info, err = u.root.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() {
-		http.NotFound(w, r)
-		return
-	}
-	f, err := u.root.Open(name)
+	f, info, err := u.openBackup(dir, file)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	defer closeLogged(f)
 	w.Header().Set("Content-Type", "application/octet-stream")
+	if download {
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": dir + "--" + file}))
+	}
 	http.ServeContent(w, r, file, info.ModTime(), f)
 }
