@@ -43,7 +43,7 @@ func authRequest(h http.Handler, method, path, body string, cookie *http.Cookie)
 
 func TestLoginRequired(t *testing.T) {
 	_, h := authFixture(t)
-	for _, path := range []string{"/", "/route?id=a", "/files?id=a", "/media?dir=a--0&file=qcamera.ts", "/download?dir=a--0&file=qlog.zst", "/archive?id=a", "/request?id=a"} {
+	for _, path := range []string{"/", "/route?id=a", "/files?id=a", "/media?dir=a--0&file=qcamera.ts", "/download?dir=a--0&file=qlog.zst", "/archive?id=a", "/summary?id=a", "/request?id=a"} {
 		method := http.MethodGet
 		if strings.HasPrefix(path, "/request") {
 			method = http.MethodPost

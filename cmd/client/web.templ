@@ -81,6 +81,9 @@ templ routePage(v routeView, signedIn bool) {
 		<a class="link" href="/">← All routes</a>
 		<h1>{ v.ID }</h1>
 		<p>{ fmt.Sprintf("%d segments · %d files · %s",v.Segments,v.Files,readableSize(v.Bytes)) }</p>
+		if len(v.files[quickLog])+len(v.files[rawLog]) > 0 {
+			<section class="card" hx-get={ routeURL("/summary", v.ID) } hx-trigger="load" aria-live="polite">Reading local logs…</section>
+		}
 		if len(v.clips)>0 {
 			<section class="card">
 				<div class="line">
@@ -127,6 +130,30 @@ templ routePage(v routeView, signedIn bool) {
 		<div class="line"><h2>Route files</h2><a class="btn btn-sm" href={ templ.URL(routeURL("/route", v.ID)) }>Refresh player</a></div>
 		<p>Request one file type across this route at the next sender connection. Defaults stay unchanged.</p>
 		@filePanel(v)
+	}
+}
+
+templ driveSummary(s driveStats, covered, total int) {
+	<h2>Drive summary</h2>
+	if s.brand != "" || s.fingerprint != "" {
+		<p>Vehicle: { s.brand } { s.fingerprint }</p>
+	}
+	if s.hasSpeed {
+		<div class="line">
+			if s.seconds > 0 {
+				<div>Estimated distance<br/><strong>{ fmt.Sprintf("%.2f km", s.meters/1000) }</strong></div>
+				<div>Average speed<br/><strong>{ fmt.Sprintf("%.1f km/h", 3.6*s.meters/s.seconds) }</strong></div>
+			}
+			<div>Peak speed<br/><strong>{ fmt.Sprintf("%.1f km/h", s.peak*3.6) }</strong></div>
+		</div>
+		<small>
+			{ fmt.Sprintf("Speed data from %d of %d local segments.", covered, total) }
+			if s.gaps || covered < total {
+				<span>Partial coverage. Missing intervals excluded.</span>
+			}
+		</small>
+	} else {
+		<p>No usable speed data in local logs.</p>
 	}
 }
 
