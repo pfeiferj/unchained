@@ -91,6 +91,7 @@ func main() {
 	flag.BoolVar(&c.list, "list-routes", false, "list routes and exit without downloading")
 	flag.DurationVar(&c.routeTimeout, "route-timeout", 0, "overall deadline for -route or -list-routes (zero waits indefinitely)")
 	flag.Var(&c.bandwidth, "bandwidth-limit", "payload bytes per second, optional K/M/G suffix (zero unlimited)")
+	flag.Var(&c.maxStorage, "max-storage", "receiver backup bytes, optional K/M/G suffix (zero unlimited); deletes oldest files first")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 	if err := flagenv.Apply(flag.CommandLine, "client"); err != nil {
@@ -255,6 +256,9 @@ func (c *config) validate(mode string, interval time.Duration) {
 		log.Fatal(err)
 	}
 	c.validateRoutes(mode)
+	if c.maxStorage > 0 && (mode != receiveMode || c.route != "") {
+		log.Fatal("-max-storage requires receive mode without -route")
+	}
 	if c.maxReceivers < 1 || c.maxReceivers > 8 {
 		log.Fatal("-max-receivers must be between 1 and 8")
 	}

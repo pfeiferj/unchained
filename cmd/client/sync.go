@@ -216,6 +216,10 @@ func (l *link) receive(c config) error {
 		return err
 	}
 	defer closeLogged(root)
+	l.storage, err = scanStorage(root, int64(c.maxStorage))
+	if err != nil {
+		return err
+	}
 	return l.receiveOffers(root, c.files, c.route)
 }
 
@@ -298,7 +302,7 @@ func (l *link) store(root *os.Root, h header, files fileSet) error {
 	if err != nil {
 		return err
 	}
-	if same {
+	if same || !l.storage.accepts(h.Path, h.Size) {
 		l.progress.skipped++
 		return l.write([]byte("skip"))
 	}
@@ -327,6 +331,9 @@ func (l *link) download(root *os.Root, name string, h header) error {
 	}
 	if info, statErr := root.Lstat(name); statErr == nil {
 		l.cache.remember(name, info, h.Hash)
+	}
+	if err := l.storage.stored(root, h.Path, h.Size); err != nil {
+		return err
 	}
 	l.progress.synced++
 	log.Printf("stored %q", h.Path)

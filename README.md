@@ -268,6 +268,14 @@ With `-route`, the receiver exits successfully when at least one allowed file ma
 
 `-route-timeout` sets an overall deadline for listing or syncing a selected route, including connection and transfer time. The default is unlimited. On timeout the receiver exits with an error and retains partial files.
 
+## Receiver storage limit
+
+Add `-max-storage 100G` to a continuous receiver to keep up to 100 GiB of completed backups. Use `UNCHAINED_MAX_STORAGE=100G` or `max-storage=100G` in a config file. Values are integer bytes with optional `K`, `M`, or `G` suffixes (powers of 1024). Zero (default) disables cleanup. This option cannot be combined with `-route`.
+
+**Use a dedicated destination.** At the start of each sync session and after verified downloads, the receiver deletes files as needed, oldest route ID first, then lowest numeric segment, then filename. All regular files with supported backup names under `-dir` count, even those excluded by the current `-files` list. The receiver skips offers that exceed the limit or would displace newer backups. Sender files are untouched.
+
+This is not a hard disk quota. Leave space for the incoming file, interrupted `.partial` downloads, the checksum cache and other unrelated files; these are not counted or pruned.
+
 ## Progress and bandwidth
 
 Both peers log progress during longer transfers and report transferred files, skips, payload bytes, elapsed time and average throughput per scan. Resumed bytes already present count toward file progress, not transferred bytes.

@@ -10,10 +10,12 @@ import (
 	"golang.org/x/time/rate"
 )
 
-type bandwidth int64
+type byteSize int64
 
-func (b *bandwidth) String() string { return strconv.FormatInt(int64(*b), 10) }
-func (b *bandwidth) Set(value string) error {
+type bandwidth = byteSize
+
+func (b *byteSize) String() string { return strconv.FormatInt(int64(*b), 10) }
+func (b *byteSize) Set(value string) error {
 	value = strings.ToUpper(strings.TrimSpace(value))
 	factor := int64(1)
 	for i, suffix := range []string{"K", "M", "G"} {
@@ -25,9 +27,9 @@ func (b *bandwidth) Set(value string) error {
 	}
 	n, err := strconv.ParseUint(value, 10, 63)
 	if err != nil || n > uint64((1<<63-1)/factor) {
-		return fmt.Errorf("expected bytes per second, optionally suffixed K, M or G")
+		return fmt.Errorf("expected bytes, optionally suffixed K, M or G")
 	}
-	*b = bandwidth(int64(n) * factor)
+	*b = byteSize(int64(n) * factor)
 	return nil
 }
 

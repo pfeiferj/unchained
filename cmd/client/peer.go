@@ -29,6 +29,7 @@ type config struct {
 	list                     bool
 	routeTimeout             time.Duration
 	bandwidth                bandwidth
+	maxStorage               byteSize
 	output                   io.Writer
 	order                    string
 	cache                    *checksumCache
@@ -143,6 +144,7 @@ func readSignal(body io.Reader) ([]byte, error) {
 }
 
 type link struct {
+	storage     *storageLimit
 	sharedLimit *rate.Limiter
 	limiter     *rate.Limiter
 	progress    progress
