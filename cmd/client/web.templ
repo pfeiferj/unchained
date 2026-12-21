@@ -69,7 +69,7 @@ templ libraryPage(rows []routeSummary, total int64, signedIn bool) {
 			}
 			for _, row := range rows {
 				<a class="route" href={ templ.URL(routeURL("/route", row.ID)) }>
-					<strong>{ row.ID }</strong><span>{ fmt.Sprintf("%d segments · %d files",row.Segments,row.Files) }</span><b>{ readableSize(row.Bytes) } ›</b>
+					<strong>{ row.ID }<br/><small hx-get={ routeURL("/route-time", row.ID) } hx-trigger="revealed">Reading log times…</small></strong><span>{ fmt.Sprintf("%d segments · %d files",row.Segments,row.Files) }</span><b>{ readableSize(row.Bytes) } ›</b>
 				</a>
 			}
 		</section>

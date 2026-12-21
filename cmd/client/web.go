@@ -145,6 +145,7 @@ func (u *receiverUI) handler(host string) http.Handler {
 	mux.HandleFunc("GET /{$}", u.library)
 	mux.HandleFunc("GET /route", u.route)
 	mux.HandleFunc("GET /summary", u.summary)
+	mux.HandleFunc("GET /route-time", u.routeTime)
 	mux.HandleFunc("GET /files", u.route)
 	mux.HandleFunc("POST /request", u.route)
 	mux.HandleFunc("GET /media", u.serveFile)

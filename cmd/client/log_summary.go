@@ -13,6 +13,7 @@ import (
 // cereal/log.capnp Event union discriminants, not field ordinals. Only read
 // the fields needed here, using the same wire offsets as mapd's Go bindings.
 const (
+	clocksEvent    = 34
 	carStateEvent  = 21
 	carParamsEvent = 67
 )
@@ -23,6 +24,7 @@ type speedSample struct {
 }
 
 type driveStats struct {
+	clock                 logClock
 	brand, fingerprint    string
 	meters, seconds, peak float64
 	first, last           speedSample
@@ -54,6 +56,13 @@ func (s *driveStats) readEvent(msg *capnp.Message) error {
 	}
 	event := root.Struct()
 	kind := event.Uint16(8)
+	if err := s.clock.observe(event, kind); err != nil {
+		return err
+	}
+	return s.readTelemetry(event, kind)
+}
+
+func (s *driveStats) readTelemetry(event capnp.Struct, kind uint16) error {
 	// Event.valid defaults to true, so its wire bit is inverted.
 	if event.Bit(80) || (kind != carStateEvent && kind != carParamsEvent) {
 		return nil
