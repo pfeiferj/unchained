@@ -44,16 +44,16 @@ sha256sum --check --ignore-missing checksums.txt
 chmod +x unchained-client-linux-arm64
 ```
 
-GitHub Actions runs tests, race detection, vet, lint, the ARM64 build, `govulncheck`, Compose validation and both Docker builds on pushes and pull requests. Pushing a stable tag such as `v1.2.3` also publishes a GitHub release with binaries and checksums, plus Linux amd64/arm64 images `ghcr.io/<owner>/<repo>-client:v1.2.3` and `ghcr.io/<owner>/<repo>-server:v1.2.3` (lowercase). Publishing requires contents and packages write access for the workflow token. Check package visibility before sharing images.
+GitHub Actions runs tests, race detection, vet, lint, the ARM64 build, `govulncheck`, Compose validation and both Docker builds on pushes and pull requests. Pushing a stable tag such as `v1.2.3` also publishes a GitHub release with binaries and checksums, plus Linux amd64/arm64 images `ghcr.io/<owner>/<repo>-client:v1.2.3` and `ghcr.io/<owner>/<repo>-server:v1.2.3` (lowercase). Each stable release also tags both images as `latest`. Publishing requires contents and packages write access for the workflow token. Check package visibility before sharing images.
 
 ## Docker and environment variables
 
-Run `docker compose up -d --build` to build and start the server locally. For a published image, set `UNCHAINED_IMAGE=ghcr.io/<owner>/<repo>-server:v1.2.3` in `.env` and run `docker compose up -d --no-build --pull always`. Compose binds HTTP to loopback for a reverse proxy and publishes UDP 3478 directly. Stop with `docker compose down`.
+Run `docker compose --project-directory . -f examples/compose.yml up -d` from the repository root to start the [server](examples/compose.yml). The [Docker examples](examples/) use `latest` from GHCR. To pin a release, set `UNCHAINED_IMAGE` (server) or `UNCHAINED_CLIENT_IMAGE` (receiver) to the full versioned image name in `.env`. Compose binds HTTP to loopback for a reverse proxy and publishes UDP 3478 directly. Stop with `docker compose --project-directory . -f examples/compose.yml down`.
 
 `make docker` builds both images. Use `make docker-client` or `make docker-server` for just one. Both images run as non-root. The server runs HTTP signaling and UDP STUN. This example keeps HTTP on localhost for a reverse proxy and publishes STUN directly:
 
 ```sh
-docker run --rm -p 127.0.0.1:8080:8080 -p 3478:3478/udp unchained-server
+docker run --rm -p 127.0.0.1:8080:8080 -p 3478:3478/udp ghcr.io/pfeiferj/unchained-server:latest
 ```
 
 On Linux, host networking lets the client advertise host addresses for WebRTC and reach the local server. Run as your own UID to access bind mounts. For a receiver with a copied `sync.token`:
@@ -65,7 +65,7 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
   -e UNCHAINED_SERVER=http://127.0.0.1:8080 -e UNCHAINED_STUN=stun:127.0.0.1:3478 \
   -v "$PWD/receiver-state:/state" -e UNCHAINED_STATE_DIR=/state \
   -e UNCHAINED_MODE=receive -e UNCHAINED_DIR=/data \
-  -e UNCHAINED_TOKEN_FILE=/sync.token unchained-client
+  -e UNCHAINED_TOKEN_FILE=/sync.token ghcr.io/pfeiferj/unchained-client:latest
 ```
 
 For a sender, mount the source read-only and persist the generated token separately:
@@ -78,7 +78,7 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
   -e UNCHAINED_MODE=send -e UNCHAINED_DIR=/data \
   -e UNCHAINED_CACHE=/pairing/checksums.db -e UNCHAINED_STATE_DIR=/pairing \
   -e UNCHAINED_TOKEN_FILE=/pairing/sync.token -e UNCHAINED_INTERVAL=15m \
-  unchained-client
+  ghcr.io/pfeiferj/unchained-client:latest
 ```
 
 Copy `pairing/sync.token` securely to the receiver before starting it. Both modes default to `https://unchained.pfeifer.dev` for signaling and `stun:unchained.pfeifer.dev:3478` for STUN. Remove both overrides to use these defaults. Changing the signaling URL does not change the STUN address.
@@ -291,12 +291,12 @@ The receiver reads the password at startup and refuses to start if the specified
 
 `-web` sets the listening address. Non-loopback listeners require `-web-password-file`. For wildcard listeners such as `0.0.0.0:8081` or `[::]:8081`, also set `-web-origin` to the exact browser origin (scheme and hostname, plus any nonstandard port). An origin override always requires authentication. Use one origin per receiver, with no path prefix.
 
-[compose.receiver.yml](compose.receiver.yml) runs the receiver independently of the signaling server. Put the sender's `sync.token` in the project directory, create the password file above, then run:
+[compose.receiver.yml](examples/compose.receiver.yml) runs the receiver independently of the signaling server. Put the sender's `sync.token` in the project directory, create the password file above, then run:
 
 ```sh
 mkdir -p backup receiver-state
 export RECEIVER_UID=$(id -u) RECEIVER_GID=$(id -g)
-docker compose -f compose.receiver.yml up -d --build
+docker compose --project-directory . -f examples/compose.receiver.yml up -d
 ```
 
 Open `http://127.0.0.1:8081` on the Docker host. The receiver listens on all interfaces **inside** the container, but the host publishes the port only on loopback. Ensure the selected UID can read the secrets and write both directories. For an existing receiver, reuse its persistent state directory.

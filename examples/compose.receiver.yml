@@ -1,10 +1,7 @@
 name: unchained-receiver
 services:
   receiver:
-    build:
-      context: .
-      target: client
-    image: unchained-client:local
+    image: ${UNCHAINED_CLIENT_IMAGE:-ghcr.io/pfeiferj/unchained-client:latest}
     restart: unless-stopped
     user: "${RECEIVER_UID:-65532}:${RECEIVER_GID:-65532}"
     read_only: true

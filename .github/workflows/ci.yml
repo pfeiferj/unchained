@@ -21,7 +21,8 @@ jobs:
           args: --config .golangci.yml
       - run: make test race vet comma
       - run: make vuln
-      - run: docker compose config -q
+      - run: docker compose -f examples/compose.yml config -q
+      - run: docker compose -f examples/compose.receiver.yml config -q
       - run: make docker
       - name: Check image entrypoints and build metadata
         run: |
@@ -59,13 +60,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish versioned Linux images
+      - name: Publish versioned and latest Linux images
         run: |
           for app in client server; do
             docker buildx build --platform linux/amd64,linux/arm64 --target "$app" \
               --build-arg VERSION="$GITHUB_REF_NAME" --build-arg COMMIT="$GITHUB_SHA" \
               --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-              -t "ghcr.io/${GITHUB_REPOSITORY,,}-$app:$GITHUB_REF_NAME" --push .
+              -t "ghcr.io/${GITHUB_REPOSITORY,,}-$app:$GITHUB_REF_NAME" \
+              -t "ghcr.io/${GITHUB_REPOSITORY,,}-$app:latest" --push .
           done
       - name: Create GitHub release
         env:
