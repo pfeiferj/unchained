@@ -1,0 +1,38 @@
+name: unchained-receiver
+services:
+  receiver:
+    build:
+      context: .
+      target: client
+    image: unchained-client:local
+    restart: unless-stopped
+    user: "${RECEIVER_UID:-65532}:${RECEIVER_GID:-65532}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      UNCHAINED_MODE: receive
+      UNCHAINED_DIR: /data
+      UNCHAINED_STATE_DIR: /state
+      UNCHAINED_TOKEN_FILE: /sync.token
+      UNCHAINED_WEB: 0.0.0.0:8081
+      UNCHAINED_WEB_PASSWORD_FILE: /web-password
+      UNCHAINED_WEB_ORIGIN: ${UNCHAINED_WEB_ORIGIN:-http://127.0.0.1:8081}
+    ports:
+      - "127.0.0.1:8081:8081"
+    volumes:
+      - ./backup:/data
+      - ./receiver-state:/state
+      - type: bind
+        source: ./sync.token
+        target: /sync.token
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${HOME}/.unchained-web-password
+        target: /web-password
+        read_only: true
+        bind:
+          create_host_path: false

@@ -277,7 +277,7 @@ Add `-web 127.0.0.1:8080` to your continuous receiver and open <http://127.0.0.1
   -files qlog.zst,rlog.zst,qcamera.ts -web 127.0.0.1:8080
 ```
 
-The UI is off by default and accepts loopback addresses only. Use the exact URL printed by the client. Without a password, other users on the same host can see camera footage and request files.
+The UI is off by default. Only a loopback listener without an origin override can run without authentication. Use the exact URL printed by the client. Without a password, other users on the same host can see camera footage and request files.
 
 **Optional login:** Add `-web-password-file "$HOME/.unchained-web-password"` to the receiver command. Store one strong, unique password in that file, outside the backup directory. For example, create a new private file in Bash:
 
@@ -286,6 +286,32 @@ The UI is off by default and accepts loopback addresses only. Use the exact URL 
 ```
 
 The receiver reads the password at startup and refuses to start if the specified file is missing, blank or malformed. Sign in with the password alone. Sessions expire after 12 hours, on **Sign out**, or when the receiver restarts. Restart after changing the file. Login does not add TLS: keep the UI private and use a trusted host, since browsers share cookies across ports on the same hostname.
+
+### Docker and reverse proxies
+
+`-web` sets the listening address. Non-loopback listeners require `-web-password-file`. For wildcard listeners such as `0.0.0.0:8081` or `[::]:8081`, also set `-web-origin` to the exact browser origin (scheme and hostname, plus any nonstandard port). An origin override always requires authentication. Use one origin per receiver, with no path prefix.
+
+[compose.receiver.yml](compose.receiver.yml) runs the receiver independently of the signaling server. Put the sender's `sync.token` in the project directory, create the password file above, then run:
+
+```sh
+mkdir -p backup receiver-state
+export RECEIVER_UID=$(id -u) RECEIVER_GID=$(id -g)
+docker compose -f compose.receiver.yml up -d --build
+```
+
+Open `http://127.0.0.1:8081` on the Docker host. The receiver listens on all interfaces **inside** the container, but the host publishes the port only on loopback. Ensure the selected UID can read the secrets and write both directories. For an existing receiver, reuse its persistent state directory.
+
+For remote access, keep that port private. Set `UNCHAINED_WEB_ORIGIN=https://drives.example.com` in `.env`, rerun the Compose command and use a trusted HTTPS proxy on the host. Example Caddyfile:
+
+```caddyfile
+drives.example.com {
+    reverse_proxy 127.0.0.1:8081
+}
+```
+
+Preserve the original `Host` header (Caddy and Traefik defaults; in Nginx use `proxy_set_header Host $http_host;`). The receiver ignores forwarded headers and sets Secure session cookies for an HTTPS origin. The proxy must terminate TLS; the receiver still speaks HTTP. Use a trusted certificate for remote clip encoding, which requires a secure browser context. Do not send passwords over plaintext LAN connections.
+
+### Using the receiver UI
 
 - Browse locally backed-up routes, segment counts, file coverage and sizes. Select a camera and starting segment, then **Watch**. Playback advances through available segments. Each segment is loaded and repackaged into MP4 in the browser, not transcoded. Raw `.hevc` cameras assume 20 fps and require browser and device HEVC support. Try `qcamera.ts` if unavailable.
 - Route list times are UTC and cover the available local logs. The receiver uses the latest usable `clocks.wallTimeNanos` reading and monotonic event timestamps to reconstruct both endpoints, so an early clock correction does not distort the range. If the device never synchronized, the date may still be wrong. Without a usable clock the list shows **Time unavailable**.

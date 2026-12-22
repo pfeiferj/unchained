@@ -23,6 +23,7 @@ const (
 )
 
 type webAuth struct {
+	secure   bool
 	password [sha256.Size]byte
 	attempts *rate.Limiter
 	mu       sync.Mutex
@@ -99,14 +100,14 @@ func (a *webAuth) login(w http.ResponseWriter, r *http.Request) {
 	maps.DeleteFunc(a.sessions, func(_ string, expiry time.Time) bool { return !now.Before(expiry) })
 	a.sessions[token] = now.Add(sessionLifetime)
 	a.mu.Unlock()
-	setSession(w, r, token, int(sessionLifetime.Seconds()))
+	a.setSession(w, r, token, int(sessionLifetime.Seconds()))
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-func setSession(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
+func (a *webAuth) setSession(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
 		Name: webCookie, Value: token, Path: "/", MaxAge: maxAge,
-		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode,
+		HttpOnly: true, Secure: a.secure || r.TLS != nil, SameSite: http.SameSiteStrictMode,
 	})
 }
 
@@ -116,6 +117,6 @@ func (a *webAuth) logout(w http.ResponseWriter, r *http.Request) {
 		delete(a.sessions, cookie.Value)
 		a.mu.Unlock()
 	}
-	setSession(w, r, "", -1)
+	a.setSession(w, r, "", -1)
 	http.Redirect(w, r, loginPath, http.StatusSeeOther)
 }

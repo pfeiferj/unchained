@@ -73,7 +73,8 @@ func (c *config) prepareDir(mode string) {
 func (c *config) receiverFlags() {
 	flag.Var(&c.maxStorage, "max-storage", "receiver backup bytes, optional K/M/G suffix (zero unlimited); deletes oldest files first")
 	flag.StringVar(&c.webPasswordFile, "web-password-file", "", "require login with the password in this file")
-	flag.StringVar(&c.webAddr, "web", "", "receiver web UI loopback address (e.g. 127.0.0.1:8080)")
+	flag.StringVar(&c.webAddr, "web", "", "receiver web UI listen address (non-loopback requires -web-password-file)")
+	flag.StringVar(&c.webOrigin, "web-origin", "", "browser origin for Docker or a reverse proxy (required for wildcard binds)")
 }
 
 func main() {
@@ -293,13 +294,17 @@ func (c *config) validate(mode string, interval time.Duration) {
 	}
 }
 
-func (c config) validateReceiver(mode string) {
-	if c.webPasswordFile != "" && c.webAddr == "" {
-		log.Fatal("-web-password-file requires -web")
+func (c config) validateWeb(mode string) {
+	if (c.webPasswordFile != "" || c.webOrigin != "") && c.webAddr == "" {
+		log.Fatal("-web-password-file and -web-origin require -web")
 	}
 	if c.webAddr != "" && (mode != receiveMode || c.list || c.route != "") {
 		log.Fatal("-web requires receive mode without -route or -list-routes")
 	}
+}
+
+func (c config) validateReceiver(mode string) {
+	c.validateWeb(mode)
 	if c.maxStorage > 0 && (mode != receiveMode || c.route != "") {
 		log.Fatal("-max-storage requires receive mode without -route")
 	}

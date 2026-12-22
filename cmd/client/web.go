@@ -95,12 +95,47 @@ type receiverUI struct {
 	requests requestQueue
 }
 
+const (
+	httpScheme  = "http"
+	httpsScheme = "https"
+)
+
+func browserOrigin(addr *net.TCPAddr, raw string, auth *webAuth) (*url.URL, error) {
+	if auth == nil && (!addr.IP.IsLoopback() || raw != "") {
+		return nil, fmt.Errorf("non-loopback -web or -web-origin requires -web-password-file")
+	}
+	if raw == "" {
+		if len(addr.IP) == 0 || addr.IP.IsUnspecified() {
+			return nil, fmt.Errorf("wildcard -web requires -web-origin, e.g. http://localhost:8081")
+		}
+		return &url.URL{Scheme: httpScheme}, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !validBrowserOrigin(u) {
+		return nil, fmt.Errorf("-web-origin must be an HTTP or HTTPS origin without a path, e.g. https://drives.example.com")
+	}
+	auth.secure = u.Scheme == httpsScheme
+	return u, nil
+}
+
+func validBrowserOrigin(u *url.URL) bool {
+	if u.Scheme != httpScheme && u.Scheme != httpsScheme {
+		return false
+	}
+	return u.Hostname() != "" && !strings.Contains(u.Host, "*") && u.User == nil &&
+		(u.Path == "" || u.Path == "/") && u.RawQuery == "" && u.Fragment == ""
+}
+
 func startReceiverUI(c config) (*receiverUI, error) {
 	addr, err := net.ResolveTCPAddr("tcp", c.webAddr)
-	if err != nil || !addr.IP.IsLoopback() {
-		return nil, fmt.Errorf("-web requires a loopback address such as 127.0.0.1:8080")
+	if err != nil {
+		return nil, fmt.Errorf("-web: %w", err)
 	}
 	auth, err := loadWebAuth(c.webPasswordFile)
+	if err != nil {
+		return nil, err
+	}
+	origin, err := browserOrigin(addr, c.webOrigin, auth)
 	if err != nil {
 		return nil, err
 	}
@@ -114,9 +149,11 @@ func startReceiverUI(c config) (*receiverUI, error) {
 		return nil, err
 	}
 	u := &receiverUI{root: root, defaults: c.files, auth: auth}
-	host := ln.Addr().String()
-	u.server = &http.Server{Handler: u.handler(host), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
-	log.Printf("receiver UI: http://%s", host)
+	if origin.Host == "" {
+		origin.Host = ln.Addr().String()
+	}
+	u.server = &http.Server{Handler: u.handler(origin.Host), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+	log.Printf("receiver UI: %s (listening on %s)", origin, ln.Addr())
 	go func() {
 		if err := u.server.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Printf("receiver UI: %v", err)
@@ -152,7 +189,7 @@ func (u *receiverUI) handler(host string) http.Handler {
 	mux.HandleFunc("GET /download", u.serveFile)
 	mux.HandleFunc("GET /archive", u.archive)
 	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != host {
+		if !strings.EqualFold(r.Host, host) {
 			http.Error(w, "Invalid host", http.StatusForbidden)
 			return
 		}
