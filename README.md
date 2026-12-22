@@ -93,6 +93,19 @@ For token pairing, `-token-file` takes precedence over `SYNC_TOKEN`. Otherwise, 
 
 Create `~/.config/unchained/client.conf` or `~/.config/unchained/server.conf` to set defaults for that command. If `XDG_CONFIG_HOME` is an absolute path, it replaces `~/.config`. Both files are optional.
 
+Copy one of these profiles to `client.conf` on each endpoint, or use `server.conf` for the signaling server:
+
+| Profile | Setup |
+| --- | --- |
+| [Recurring sender](examples/sender.conf) | Offer all supported files every 15 minutes, including on-demand video. |
+| [Logs-only sender](examples/sender-logs.conf) | Offer only logs every 30 minutes; camera requests are unavailable. |
+| [Archive receiver](examples/receiver-archive.conf) | Keep all available files without automatic cleanup or a web UI. |
+| [Local dashboard](examples/receiver-web.conf) | Sync logs and previews, request full-resolution footage as needed. **Deletes oldest backups above 100 GiB.** |
+| [HTTPS dashboard](examples/receiver-proxy.conf) | Serve the dashboard behind a same-host reverse proxy. Replace the example hostname. |
+| [Signaling and STUN server](examples/server.conf) | Self-host signaling behind a TLS proxy. Add the indicated endpoint settings to both clients. |
+
+Adjust absolute paths and permissions before starting. Keep each device's state directory private and separate. Start the sender first, then securely copy its `sync.token` to the receiver's configured path. For either dashboard, create a separate password file containing one strong password.
+
 For example, to configure a recurring sender in `client.conf`:
 
 ```ini
