@@ -280,7 +280,7 @@ func (u *receiverUI) library(w http.ResponseWriter, r *http.Request) {
 		total += row.Bytes
 	}
 	slices.Reverse(rows)
-	renderUI(w, r, libraryPage(rows, total, u.auth != nil, u.name))
+	renderUI(w, r, libraryPage(rows, total, u.auth != nil, u.hub.navigation(u.name)))
 }
 
 type clip struct {
@@ -289,7 +289,7 @@ type clip struct {
 }
 
 type routeView struct {
-	deviceName string
+	nav *deviceNav
 	routeSummary
 	files    map[string][]clip
 	clips    map[string][]clip
@@ -339,6 +339,7 @@ func (u *receiverUI) route(w http.ResponseWriter, r *http.Request) {
 	}
 	v := u.view(inv)
 	if r.URL.Path == "/route" {
+		v.nav = u.hub.navigation(u.name)
 		renderUI(w, r, routePage(v, u.auth != nil))
 		return
 	}
@@ -346,7 +347,7 @@ func (u *receiverUI) route(w http.ResponseWriter, r *http.Request) {
 }
 
 func (u *receiverUI) view(inv *inventory) routeView {
-	v := routeView{deviceName: u.name, routeSummary: inv.routeSummary, defaults: u.defaults, files: map[string][]clip{}, clips: map[string][]clip{}}
+	v := routeView{routeSummary: inv.routeSummary, defaults: u.defaults, files: map[string][]clip{}, clips: map[string][]clip{}}
 	u.requests.mu.Lock()
 	v.status = maps.Clone(u.requests.status)
 	u.requests.mu.Unlock()

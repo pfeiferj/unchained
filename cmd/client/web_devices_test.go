@@ -118,7 +118,13 @@ func TestWebDevices(t *testing.T) {
 	setInterval("2h", 303)
 	check := func() {
 		t.Helper()
-		page := authRequest(h, "GET", "/", "", nil).Body.String()
+		if loc := authRequest(h, "GET", "/", "", nil).Header().Get("Location"); loc != paths["b"] {
+			t.Fatalf("wrong default: %s", loc)
+		}
+		page := authRequest(h, "GET", paths["a"], "", nil).Body.String()
+		if strings.Index(page, paths["b"]) > strings.Index(page, paths["a"]) || !strings.Contains(page, `popovertarget="add-device"`) {
+			t.Fatal("missing sidebar or incorrect order")
+		}
 		if !strings.HasPrefix(hub.links[0].interval, "2h") || hub.links[1].interval != "" || !strings.Contains(page, `value="2h`) {
 			t.Fatal("expected only device a to have an interval override")
 		}
@@ -134,6 +140,12 @@ func TestWebDevices(t *testing.T) {
 			}
 		}
 	}
+	if loc := authRequest(h, "GET", "/", "", nil).Header().Get("Location"); loc != paths["a"] {
+		t.Fatal("expected first device as initial default")
+	}
+	if w := authRequest(h, "POST", paths["b"]+"default", "", nil); w.Code != 303 {
+		t.Fatal("could not set default")
+	}
 	check()
 	hub.close()
 	restored, err := newDeviceHub(ctx, c, time.Second, nil)
@@ -146,5 +158,27 @@ func TestWebDevices(t *testing.T) {
 	setInterval("", 303)
 	if hub.links[0].interval != "" {
 		t.Fatal("interval override not cleared")
+	}
+	for _, name := range []string{"b", "a"} {
+		path := paths[name]
+		id := strings.Split(path, "/")[2]
+		if w := authRequest(h, "POST", path+"delete", "", nil); w.Code != 400 {
+			t.Fatal("accepted unconfirmed deletion")
+		}
+		if w := authRequest(h, "POST", path+"delete", "confirm="+id, nil); w.Code != 303 {
+			t.Fatalf("delete: %d", w.Code)
+		}
+		if w := authRequest(h, "GET", path, "", nil); w.Code != 404 {
+			t.Fatal("removed device still reachable")
+		}
+		if _, err := os.Stat(filepath.Join(c.dir, id, "trip--0", uiLog)); err != nil {
+			t.Fatal("backup not retained", err)
+		}
+		if name == "b" && authRequest(h, "GET", "/", "", nil).Header().Get("Location") != paths["a"] {
+			t.Fatal("missing fallback device")
+		}
+	}
+	if !strings.Contains(authRequest(h, "GET", "/", "", nil).Body.String(), "Connect your first device") {
+		t.Fatal("missing empty state")
 	}
 }

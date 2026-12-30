@@ -24,7 +24,7 @@ templ loginPage(setup, change bool, message string) {
 	if change {
 		{{ title = "Change password" }}
 	}
-	@shell(title, change, false) {
+	@shell(title, change, false, nil) {
 		<form class="card" method="post" style="max-width:26rem;margin:4rem auto;gap:1rem">
 			<h1>{ title }</h1>
 			if change {
@@ -48,7 +48,7 @@ templ loginPage(setup, change bool, message string) {
 	}
 }
 
-templ shell(title string, signedIn, withMap bool) {
+templ shell(title string, signedIn, withMap bool, nav *deviceNav) {
 	<!DOCTYPE html>
 	<html lang="en" data-theme="dark">
 		<head>
@@ -75,33 +75,63 @@ templ shell(title string, signedIn, withMap bool) {
 					<span class="badge badge-outline">Local receiver</span>
 				}
 			</header>
-			<main>
-				{ children... }
-			</main>
+			<div class={ templ.KV("device-layout", nav != nil) }>
+				if nav != nil {
+					@sidebar(nav)
+				}
+				<main>{ children... }</main>
+			</div>
 			<footer>Unchained · <a href="/assets/licenses.txt">Software licenses</a></footer>
 		</body>
 	</html>
 }
 
-templ devicesPage(devices []deviceLink, signedIn bool, defaultInterval string) {
-	@shell("Devices", signedIn, false) {
-		<h1>Devices</h1>
-		if len(devices) == 0 {
-			<p>Add a sender to start syncing its routes.</p>
-		} else {
-			<section class="card">
-				<p>Set how long to wait after each sync, for example 30m or 2h. Leave blank for the receiver default ({ defaultInterval }).</p>
-				for _, d := range devices {
-					<a class="route" href={ templ.URL(d.path) }><strong>{ d.name }</strong><span>View routes ›</span></a>
-					<form class="line" method="post" action={ templ.URL(d.path + "schedule") }>
-						<label>Sync interval <input class="input" name="interval" value={ d.interval } placeholder={ defaultInterval }/></label>
-						<button class="btn btn-sm" type="submit">Save interval</button>
+templ devicesPage(nav *deviceNav, signedIn bool) {
+	@shell("Devices", signedIn, false, nav) {
+		<h1>Connect your first device</h1>
+		<p>Choose Add device and paste or upload the sender’s sync token to start syncing routes.</p>
+	}
+}
+
+templ sidebar(nav *deviceNav) {
+	<nav class="devices" aria-label="Devices">
+		<h2>Devices</h2>
+		for i, d := range nav.links {
+			<div class={ "device-row", templ.KV("selected", d.name == nav.current) }>
+				<a href={ templ.URL(d.path) } aria-current={ strconv.FormatBool(d.name == nav.current) }>
+					{ d.name }
+					if i == 0 {
+						<small>Default</small>
+					}
+				</a>
+				<button class="btn btn-ghost btn-sm" popovertarget={ "settings-" + d.id } aria-label={ "Settings for " + d.name }>⚙</button>
+			</div>
+			<section class="device-pop" popover="auto" id={ "settings-" + d.id } aria-label={ "Settings for " + d.name }>
+				<div class="line"><h2>{ d.name }</h2><button class="btn btn-sm" popovertarget={ "settings-" + d.id } aria-label="Close">×</button></div>
+				<form method="post" action={ templ.URL(d.path + "schedule") }>
+					<label>Sync interval<input class="input" name="interval" value={ d.interval } placeholder={ nav.fallback }/></label>
+					<small>For example, 30m or 2h. Leave blank for the receiver default ({ nav.fallback }).</small>
+					<button class="btn btn-primary" type="submit">Save interval</button>
+				</form>
+				if i != 0 {
+					<form method="post" action={ templ.URL(d.path + "default") }>
+						<button class="btn">Set as default</button>
 					</form>
 				}
+				<details>
+					<summary>Delete device</summary>
+					<form method="post" action={ templ.URL(d.path + "delete") }>
+						<p>Stop syncing { d.name } and remove its saved token? Downloaded backups stay on disk.</p>
+						<button class="btn btn-error" name="confirm" value={ d.id }>Confirm deletion</button>
+					</form>
+				</details>
 			</section>
 		}
-		<form class="card" method="post" action="/devices" enctype="multipart/form-data" style="gap:1rem">
-			<h2>Add device</h2>
+		<button class="btn btn-outline" popovertarget="add-device">+ Add device</button>
+	</nav>
+	<section class="device-pop" popover="auto" id="add-device" aria-label="Add device">
+		<div class="line"><h2>Add device</h2><button class="btn btn-sm" popovertarget="add-device" aria-label="Close">×</button></div>
+		<form method="post" action="/devices" enctype="multipart/form-data">
 			<label for="name">Device name</label>
 			<input class="input" id="name" name="name" maxlength="64" placeholder="My car" required/>
 			<label for="token">Paste sync token</label>
@@ -110,18 +140,11 @@ templ devicesPage(devices []deviceLink, signedIn bool, defaultInterval string) {
 			<input class="file-input" id="tokenFile" name="tokenFile" type="file"/>
 			<button class="btn btn-primary" type="submit">Add device</button>
 		</form>
-	}
+	</section>
 }
 
-templ deviceNav(name string) {
-	if name != "" {
-		<div class="line"><strong>{ name }</strong><a class="btn btn-sm" href="/">Switch device</a></div>
-	}
-}
-
-templ libraryPage(rows []routeSummary, total int64, signedIn bool, deviceName string) {
-	@shell("Routes", signedIn, false) {
-		@deviceNav(deviceName)
+templ libraryPage(rows []routeSummary, total int64, signedIn bool, nav *deviceNav) {
+	@shell("Routes", signedIn, false, nav) {
 		<div class="line"><h1>Routes</h1><a href="./" class="btn btn-sm">Refresh</a></div>
 		<p>{ fmt.Sprintf("%d routes · %s stored locally",len(rows),readableSize(total)) }</p>
 		<section class="card">
@@ -138,8 +161,7 @@ templ libraryPage(rows []routeSummary, total int64, signedIn bool, deviceName st
 }
 
 templ routePage(v routeView, signedIn bool) {
-	@shell(v.ID, signedIn, true) {
-		@deviceNav(v.deviceName)
+	@shell(v.ID, signedIn, true, v.nav) {
 		<a class="link" href="./">← All routes</a>
 		<h1>{ v.ID }</h1>
 		<p>{ fmt.Sprintf("%d segments · %d files · %s",v.Segments,v.Files,readableSize(v.Bytes)) }</p>

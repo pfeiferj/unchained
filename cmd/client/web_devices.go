@@ -20,25 +20,40 @@ import (
 
 // Keep credentials out of the data passed to templates.
 type deviceLink struct {
-	name, path, interval string
+	id, name, path, interval string
+}
+
+type activeDevice struct {
+	handler http.Handler
+	cancel  context.CancelFunc
+	done    chan struct{}
+	root    *os.Root
+}
+
+type deviceNav struct {
+	links             []deviceLink
+	current, fallback string
 }
 
 type deviceHub struct {
-	base     config
-	auth     *webAuth
-	mux      *http.ServeMux
-	ctx      context.Context
-	cancel   context.CancelFunc
-	interval time.Duration
-	workers  sync.WaitGroup
-	mu       sync.Mutex
-	links    []deviceLink
-	roots    []*os.Root
+	base      config
+	auth      *webAuth
+	mux       *http.ServeMux
+	ctx       context.Context
+	cancel    context.CancelFunc
+	interval  time.Duration
+	workers   sync.WaitGroup
+	mu        sync.Mutex
+	links     []deviceLink
+	active    map[string]*activeDevice
+	preferred string
 }
 
 func newDeviceHub(ctx context.Context, c config, interval time.Duration, auth *webAuth) (*deviceHub, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	h := &deviceHub{base: c, auth: auth, mux: http.NewServeMux(), ctx: ctx, cancel: cancel, interval: interval}
+	h.active = make(map[string]*activeDevice)
+	h.mux.HandleFunc("/devices/{id}/", h.serveDevice)
 	h.mux.HandleFunc("GET /{$}", h.dashboard)
 	h.mux.HandleFunc("POST /devices", h.addDevice)
 	if err := h.restore(); err != nil {
@@ -49,6 +64,9 @@ func newDeviceHub(ctx context.Context, c config, interval time.Duration, auth *w
 }
 
 func (h *deviceHub) restore() error {
+	if err := h.base.device.db.QueryRow(`SELECT COALESCE((SELECT device_id FROM default_device WHERE id=1), '')`).Scan(&h.preferred); err != nil {
+		return err
+	}
 	rows, err := h.base.device.db.Query(`SELECT d.id, d.name, d.token, COALESCE(s.interval_ns, 0)
 		FROM sync_devices d LEFT JOIN sync_schedules s ON s.device_id = d.id ORDER BY d.rowid`)
 	if err != nil {
@@ -79,8 +97,8 @@ func (h *deviceHub) close() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.workers.Wait()
-	for _, root := range h.roots {
-		closeLogged(root)
+	for _, d := range h.active {
+		closeLogged(d.root)
 	}
 }
 
@@ -110,39 +128,132 @@ func (h *deviceHub) start(id, name, token string, insert bool, interval time.Dur
 	if c.cache != nil {
 		c.cache = &checksumCache{db: c.cache.db, root: filepath.Join(c.cache.root, id)}
 	}
-	ui := &receiverUI{root: root, name: name, auth: h.auth, defaults: c.files}
+	ui := &receiverUI{root: root, name: name, hub: h, auth: h.auth, defaults: c.files}
 	c.requests = &ui.requests
 	prefix := "/devices/" + id
 	mux := http.NewServeMux()
 	ui.libraryRoutes(mux)
 	ui.requests.interval = interval
-	index := len(h.links)
-	link := deviceLink{name: name, path: prefix + "/"}
+	link := deviceLink{id: id, name: name, path: prefix + "/"}
 	if interval > 0 {
 		link.interval = interval.String()
 	}
 	h.links = append(h.links, link)
 	mux.HandleFunc("POST /schedule", func(w http.ResponseWriter, r *http.Request) {
-		h.schedule(w, r, id, index, &ui.requests)
+		h.schedule(w, r, id, &ui.requests)
 	})
-	h.mux.Handle(prefix+"/", http.StripPrefix(prefix, mux))
-	h.roots = append(h.roots, root)
+	mux.HandleFunc("POST /default", func(w http.ResponseWriter, r *http.Request) { h.setDefault(w, r, id) })
+	mux.HandleFunc("POST /delete", func(w http.ResponseWriter, r *http.Request) { h.remove(w, r, id) })
+	ctx, cancel := context.WithCancel(h.ctx)
+	d := &activeDevice{http.StripPrefix(prefix, mux), cancel, make(chan struct{}), root}
+	h.active[id] = d
 	h.workers.Go(func() {
-		if err := c.sessionLoop(h.ctx, false, h.interval); err != nil {
+		defer close(d.done)
+		if err := c.sessionLoop(ctx, false, h.interval); err != nil {
 			log.Printf("receiver device %s: %v", id, err)
 		}
 	})
 	return nil
 }
 
-func (h *deviceHub) dashboard(w http.ResponseWriter, r *http.Request) {
+func (h *deviceHub) serveDevice(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
-	links := slices.Clone(h.links)
+	d := h.active[r.PathValue("id")]
 	h.mu.Unlock()
-	renderUI(w, r, devicesPage(links, h.auth != nil, h.interval.String()))
+	if d == nil {
+		http.NotFound(w, r)
+		return
+	}
+	d.handler.ServeHTTP(w, r)
 }
 
-func (h *deviceHub) schedule(w http.ResponseWriter, r *http.Request, id string, index int, q *requestQueue) {
+func (h *deviceHub) index(id string) int {
+	return slices.IndexFunc(h.links, func(link deviceLink) bool { return link.id == id })
+}
+
+func (h *deviceHub) navigation(current string) *deviceNav {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	links := slices.Clone(h.links)
+	if i := h.index(h.preferred); i > 0 {
+		first := links[i]
+		copy(links[1:], links[:i])
+		links[0] = first
+	}
+	return &deviceNav{links, current, h.interval.String()}
+}
+
+func (h *deviceHub) dashboard(w http.ResponseWriter, r *http.Request) {
+	nav := h.navigation("")
+	if len(nav.links) > 0 {
+		http.Redirect(w, r, nav.links[0].path, http.StatusSeeOther)
+		return
+	}
+	renderUI(w, r, devicesPage(nav, h.auth != nil))
+}
+
+func (h *deviceHub) setDefault(w http.ResponseWriter, r *http.Request, id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.active[id] == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if _, err := h.base.device.db.Exec(`INSERT OR REPLACE INTO default_device VALUES (1, ?)`, id); err != nil {
+		http.Error(w, "Could not save default device", 500)
+		return
+	}
+	h.preferred = id
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (h *deviceHub) remove(w http.ResponseWriter, r *http.Request, id string) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1024)
+	if r.PostFormValue("confirm") != id {
+		http.Error(w, "Confirm device deletion", 400)
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	i := h.index(id)
+	if i < 0 {
+		http.NotFound(w, r)
+		return
+	}
+	if err := h.deleteRecords(id); err != nil {
+		http.Error(w, "Could not delete device", 500)
+		return
+	}
+	d := h.active[id]
+	delete(h.active, id)
+	h.links = slices.Delete(h.links, i, i+1)
+	if h.preferred == id {
+		h.preferred = ""
+	}
+	d.cancel()
+	<-d.done
+	closeLogged(d.root)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (h *deviceHub) deleteRecords(id string) error {
+	tx, err := h.base.device.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, query := range []string{`DELETE FROM default_device WHERE device_id=?`, `DELETE FROM sync_schedules WHERE device_id=?`, `DELETE FROM sync_devices WHERE id=?`} {
+		if _, err := tx.Exec(query, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (h *deviceHub) schedule(w http.ResponseWriter, r *http.Request, id string, q *requestQueue) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1024)
 	if err := r.ParseForm(); err != nil || !r.PostForm.Has("interval") {
 		http.Error(w, "Invalid schedule", http.StatusBadRequest)
@@ -160,6 +271,11 @@ func (h *deviceHub) schedule(w http.ResponseWriter, r *http.Request, id string, 
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	index := h.index(id)
+	if index < 0 {
+		http.NotFound(w, r)
+		return
+	}
 	if interval == 0 {
 		_, err = h.base.device.db.Exec(`DELETE FROM sync_schedules WHERE device_id = ?`, id)
 	} else {
@@ -174,7 +290,7 @@ func (h *deviceHub) schedule(w http.ResponseWriter, r *http.Request, id string, 
 	q.interval = interval
 	q.notifyLocked()
 	q.mu.Unlock()
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, h.links[index].path, http.StatusSeeOther)
 }
 
 func (h *deviceHub) addDevice(w http.ResponseWriter, r *http.Request) {
