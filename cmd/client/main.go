@@ -77,6 +77,17 @@ func (c *config) receiverFlags() {
 	flag.StringVar(&c.webOrigin, "web-origin", "", "browser origin for Docker or a reverse proxy (required for wildcard binds)")
 }
 
+func parseClientFlags(trust *trustOptions) {
+	flag.Parse()
+	resetRequested := trust.resetWebPassword
+	if err := flagenv.Apply(flag.CommandLine, "client"); err != nil {
+		log.Fatal(err)
+	}
+	if trust.resetWebPassword && !resetRequested {
+		log.Fatal("-reset-web-password must be passed on the command line")
+	}
+}
+
 func main() {
 	var c config
 	var pairing pairingOptions
@@ -100,14 +111,7 @@ func main() {
 	flag.Var(&c.bandwidth, "bandwidth-limit", "payload bytes per second, optional K/M/G suffix (zero unlimited)")
 	c.receiverFlags()
 	showVersion := flag.Bool("version", false, "print version and exit")
-	flag.Parse()
-	resetRequested := trust.resetWebPassword
-	if err := flagenv.Apply(flag.CommandLine, "client"); err != nil {
-		log.Fatal(err)
-	}
-	if trust.resetWebPassword && !resetRequested {
-		log.Fatal("-reset-web-password must be passed on the command line")
-	}
+	parseClientFlags(&trust)
 	if *showVersion {
 		version.Print("unchained-client")
 		return
@@ -242,7 +246,6 @@ func (c config) sessionLoop(ctx context.Context, send bool, interval time.Durati
 		if ctx.Err() != nil {
 			return nil
 		}
-		delay := 5 * time.Second
 		switch {
 		case err == errIdle:
 			if send || c.route == "" {
@@ -252,23 +255,30 @@ func (c config) sessionLoop(ctx context.Context, send bool, interval time.Durati
 			return err
 		case err != nil:
 			log.Print(err)
-		case c.list, c.route != "":
-			log.Print("request complete")
-			return nil
-		case send:
-			continue
-		case c.requests != nil:
-			if !c.requests.wait(ctx, interval) {
+		default:
+			if !c.afterSync(ctx, send, interval) {
 				return nil
 			}
 			continue
-		default:
-			delay = interval
 		}
-		if !c.waitForScan(ctx, delay) {
+		if !c.waitForScan(ctx, 5*time.Second) {
 			return nil
 		}
 	}
+}
+
+func (c config) afterSync(ctx context.Context, send bool, interval time.Duration) bool {
+	if c.list || c.route != "" {
+		log.Print("request complete")
+		return false
+	}
+	if send {
+		return true
+	}
+	if c.requests != nil {
+		return c.requests.wait(ctx, interval)
+	}
+	return c.waitForScan(ctx, interval)
 }
 
 func (c config) closeDevice() {

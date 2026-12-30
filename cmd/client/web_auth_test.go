@@ -76,6 +76,13 @@ func TestWebLoginThrottle(t *testing.T) {
 	}
 }
 
+func checkChangeForm(t *testing.T, page *httptest.ResponseRecorder) {
+	t.Helper()
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `name="current"`) || !strings.Contains(page.Body.String(), `name="confirm"`) {
+		t.Fatal("missing password change form")
+	}
+}
+
 func TestChangeWebPassword(t *testing.T) {
 	a, h := authFixture(t)
 	const path = "/change-password"
@@ -85,10 +92,7 @@ func TestChangeWebPassword(t *testing.T) {
 	}
 	login := authRequest(h, http.MethodPost, loginPath, "password=test-pass", nil)
 	cookie := login.Result().Cookies()[0]
-	page := authRequest(h, http.MethodGet, path, "", cookie)
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `name="current"`) || !strings.Contains(page.Body.String(), `name="confirm"`) {
-		t.Fatal("missing password change form")
-	}
+	checkChangeForm(t, authRequest(h, http.MethodGet, path, "", cookie))
 	if w := authRequest(h, http.MethodPost, path, "current=wrong"+form, cookie); w.Code != http.StatusUnauthorized {
 		t.Fatal("accepted wrong current password")
 	}
@@ -105,11 +109,16 @@ func TestChangeWebPassword(t *testing.T) {
 	if authRequest(h, http.MethodGet, path, "", w.Result().Cookies()[0]).Code != http.StatusOK {
 		t.Fatal("new session not valid")
 	}
+	checkChangedPassword(t, a)
+}
+
+func checkChangedPassword(t *testing.T, a *webAuth) {
+	t.Helper()
 	reloaded, err := loadWebAuth(config{device: &device{db: a.db}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h = (&receiverUI{auth: reloaded}).handler("localhost")
+	h := (&receiverUI{auth: reloaded}).handler("localhost")
 	if authRequest(h, http.MethodPost, loginPath, "password=test-pass", nil).Code != http.StatusUnauthorized ||
 		authRequest(h, http.MethodPost, loginPath, "password=new-test-password", nil).Code != http.StatusSeeOther {
 		t.Fatal("expected only the new password to work after reload")
@@ -147,54 +156,70 @@ func TestWebSession(t *testing.T) {
 }
 
 func TestWebPasswordSetup(t *testing.T) {
+	first := setupWebPassword(t)
+	second := setupWebPassword(t)
+	if first == second {
+		t.Fatal("expected a fresh salt")
+	}
+}
+
+func setupWebPassword(t *testing.T) string {
+	t.Helper()
 	const password = "new-test-password"
-	var previousSalt string
-	for range 2 {
-		c := config{device: testDevice(t)}
-		a, err := loadWebAuth(c)
-		if err != nil {
-			t.Fatal(err)
-		}
-		h := (&receiverUI{auth: a}).handler("localhost")
-		page := authRequest(h, http.MethodGet, loginPath, "", nil).Body.String()
-		if !strings.Contains(page, `name="confirm"`) || strings.Contains(page, `name="code"`) {
-			t.Fatal("expected setup form without the secret code")
-		}
-		post := func(body string) *httptest.ResponseRecorder {
-			return authRequest(h, http.MethodPost, loginPath, body, nil)
-		}
-		form := "password=" + password + "&confirm=" + password
-		for _, body := range []string{"password=short&confirm=short", "password=" + password + "&confirm=mismatch"} {
-			if w := post(body); w.Code < 400 || len(w.Result().Cookies()) != 0 {
-				t.Fatal("invalid setup accepted")
-			}
-		}
-		if w := post(form); w.Code != http.StatusSeeOther || len(w.Result().Cookies()) != 1 {
-			t.Fatalf("setup failed: %d", w.Code)
-		}
-		if w := post("password=another-password&confirm=another-password"); w.Code != http.StatusUnauthorized || len(w.Result().Cookies()) != 0 {
-			t.Fatal("second setup submission accepted")
-		}
-		var data string
-		err = c.device.db.QueryRow(`SELECT hash FROM web_password WHERE id = 1`).Scan(&data)
-		if err != nil || !strings.HasPrefix(data, hashPrefix) || strings.Contains(data, password) {
-			t.Fatalf("expected a stored hash: %v", err)
-		}
-		c.webNoPassword = true
-		if disabled, err := loadWebAuth(c); err != nil || disabled != nil {
-			t.Fatal("expected login to be disabled")
-		}
-		c.webNoPassword = false
-		a, err = loadWebAuth(c)
-		if err != nil || string(a.salt) == previousSalt {
-			t.Fatalf("expected a fresh salt: %v", err)
-		}
-		previousSalt = string(a.salt)
-		h = (&receiverUI{auth: a}).handler("localhost")
-		if w := post("password=" + password); w.Code != http.StatusSeeOther {
-			t.Fatal("could not sign in after restart")
+	c := config{device: testDevice(t)}
+	a, err := loadWebAuth(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := (&receiverUI{auth: a}).handler("localhost")
+	checkSetupForm(t, h, password)
+	return checkStoredPassword(t, c, password)
+}
+
+func checkSetupForm(t *testing.T, h http.Handler, password string) {
+	t.Helper()
+	page := authRequest(h, http.MethodGet, loginPath, "", nil).Body.String()
+	if !strings.Contains(page, `name="confirm"`) || strings.Contains(page, `name="code"`) {
+		t.Fatal("expected setup form without the secret code")
+	}
+	post := func(body string) *httptest.ResponseRecorder {
+		return authRequest(h, http.MethodPost, loginPath, body, nil)
+	}
+	form := "password=" + password + "&confirm=" + password
+	for _, body := range []string{"password=short&confirm=short", "password=" + password + "&confirm=mismatch"} {
+		if w := post(body); w.Code < 400 || len(w.Result().Cookies()) != 0 {
+			t.Fatal("invalid setup accepted")
 		}
 	}
+	if w := post(form); w.Code != http.StatusSeeOther || len(w.Result().Cookies()) != 1 {
+		t.Fatalf("setup failed: %d", w.Code)
+	}
+	if w := post("password=another-password&confirm=another-password"); w.Code != http.StatusUnauthorized || len(w.Result().Cookies()) != 0 {
+		t.Fatal("second setup submission accepted")
+	}
+}
+
+func checkStoredPassword(t *testing.T, c config, password string) string {
+	t.Helper()
+	var data string
+	err := c.device.db.QueryRow(`SELECT hash FROM web_password WHERE id = 1`).Scan(&data)
+	if err != nil || !strings.HasPrefix(data, hashPrefix) || strings.Contains(data, password) {
+		t.Fatalf("expected a stored hash: %v", err)
+	}
+	c.webNoPassword = true
+	if disabled, err := loadWebAuth(c); err != nil || disabled != nil {
+		t.Fatal("expected login to be disabled")
+	}
+	c.webNoPassword = false
+	a, err := loadWebAuth(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := (&receiverUI{auth: a}).handler("localhost")
+	if w := authRequest(h, http.MethodPost, loginPath, "password="+password, nil); w.Code != http.StatusSeeOther {
+		t.Fatal("could not sign in after restart")
+	}
+	return string(a.salt)
 }
 
 func TestResetWebPassword(t *testing.T) {
@@ -221,7 +246,12 @@ func TestResetWebPassword(t *testing.T) {
 			t.Fatalf("reset: %s, %v", out.String(), err)
 		}
 	}
-	a, err = loadWebAuth(c)
+	checkPasswordCleared(t, c)
+}
+
+func checkPasswordCleared(t *testing.T, c config) {
+	t.Helper()
+	a, err := loadWebAuth(c)
 	if err != nil || a == nil || a.hash != nil {
 		t.Fatalf("expected first-run setup after reset: %v", err)
 	}

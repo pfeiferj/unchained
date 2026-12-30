@@ -148,26 +148,34 @@ ON CONFLICT(scope,role,id) DO UPDATE SET seen=excluded.seen RETURNING status`,
 	return nil
 }
 
+func (d *device) resetWebPassword(out io.Writer) error {
+	result, err := d.db.Exec(`DELETE FROM web_password WHERE id = 1`)
+	if err != nil {
+		return fmt.Errorf("reset web password: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		_, err = fmt.Fprintln(out, "No web password was set. Check the receiver's -state-dir.")
+	} else {
+		_, err = fmt.Fprintln(out, "Web password cleared. Restart the receiver and set a new password in the web UI.")
+	}
+	return err
+}
+
 func (o trustOptions) manage(d *device, out io.Writer) error {
 	if o.resetWebPassword {
 		if o.list || o.approve != "" || o.revoke != "" {
 			return fmt.Errorf("-reset-web-password cannot be combined with peer operations")
 		}
-		result, err := d.db.Exec(`DELETE FROM web_password WHERE id = 1`)
-		if err != nil {
-			return fmt.Errorf("reset web password: %w", err)
-		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			_, err = fmt.Fprintln(out, "No web password was set. Check the receiver's -state-dir.")
-		} else {
-			_, err = fmt.Fprintln(out, "Web password cleared. Restart the receiver and set a new password in the web UI.")
-		}
-		return err
+		return d.resetWebPassword(out)
 	}
+	return o.managePeers(d, out)
+}
+
+func (o trustOptions) managePeers(d *device, out io.Writer) error {
 	if o.list {
 		if o.approve != "" || o.revoke != "" {
 			return fmt.Errorf("choose only one peer operation")

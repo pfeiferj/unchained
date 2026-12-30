@@ -36,35 +36,57 @@ func (o *pairingOptions) flags() {
 	flag.StringVar(&o.state, "pairing-file", "", "private SSH pairing state file")
 }
 
+const (
+	pairToken = "token"
+	pairSSH   = "ssh"
+	pairBoth  = "both"
+)
+
 func (o pairingOptions) setup(c *config, send bool, tokenFile string) error {
 	auto := o.mode == "auto" || o.mode == ""
 	if auto {
-		o.mode = "token"
+		o.mode = pairToken
 		if send {
-			o.mode = "both"
+			o.mode = pairBoth
 		}
 	}
-	if o.mode != "token" && o.mode != "ssh" && !(send && o.mode == "both") {
-		return fmt.Errorf("choose -pairing auto, token, ssh or both (sender only)")
+	if err := o.validate(send, tokenFile); err != nil {
+		return err
 	}
-	if o.pinParam && (!send || o.mode == "token") {
-		return fmt.Errorf("-pairing-pin-param requires an SSH sender")
-	}
-	if o.mode != "ssh" {
-		if !send && c.webAddr != "" && tokenFile == "" && os.Getenv("SYNC_TOKEN") == "" {
-			return nil // The web UI manages sender credentials.
-		}
-		token, err := loadToken(tokenFile, send)
-		if err != nil {
+	if o.mode != pairSSH {
+		if err := setupToken(c, send, tokenFile); err != nil || o.mode == pairToken {
 			return err
 		}
-		c.token = token
-		if o.mode == "token" {
-			return nil
-		}
-	} else if tokenFile != "" {
+	}
+	return o.setupSSH(c, send, auto)
+}
+
+func (o pairingOptions) validate(send bool, tokenFile string) error {
+	if o.mode != pairToken && o.mode != pairSSH && (!send || o.mode != pairBoth) {
+		return fmt.Errorf("choose -pairing auto, token, ssh or both (sender only)")
+	}
+	if o.pinParam && (!send || o.mode == pairToken) {
+		return fmt.Errorf("-pairing-pin-param requires an SSH sender")
+	}
+	if o.mode == pairSSH && tokenFile != "" {
 		return fmt.Errorf("-token-file cannot be used with -pairing ssh")
 	}
+	return nil
+}
+
+func setupToken(c *config, send bool, tokenFile string) error {
+	if !send && c.webAddr != "" && tokenFile == "" && os.Getenv("SYNC_TOKEN") == "" {
+		return nil // The web UI manages sender credentials.
+	}
+	token, err := loadToken(tokenFile, send)
+	if err != nil {
+		return err
+	}
+	c.token = token
+	return nil
+}
+
+func (o pairingOptions) setupSSH(c *config, send, auto bool) error {
 	p := &sshPairing{keys: o.keys, path: o.state, listener: make(chan struct{}, 1)}
 	if o.pinParam {
 		p.pinDir = "/data/params/d"

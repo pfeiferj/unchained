@@ -33,7 +33,7 @@ func pairingPeers(t *testing.T) (config, config) {
 		t.Fatal(err)
 	}
 	sender := config{device: testDevice(t), server: relay.URL}
-	opts := pairingOptions{mode: "ssh", keys: keys, state: filepath.Join(dir, "root")}
+	opts := pairingOptions{mode: pairSSH, keys: keys, state: filepath.Join(dir, "root")}
 	if err := opts.setup(&sender, true, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -112,11 +112,11 @@ func TestConcurrentSenderPairing(t *testing.T) {
 func TestSenderPairingModes(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sync.token")
-	for _, mode := range []string{"auto", "token", "both", "ssh"} {
+	for _, mode := range []string{"auto", pairToken, pairBoth, pairSSH} {
 		o := pairingOptions{mode: mode, keys: filepath.Join(dir, "missing"), state: filepath.Join(dir, "secret")}
 		var c config
 		err := o.setup(&c, true, path)
-		if mode == "both" || mode == "ssh" {
+		if mode == pairBoth || mode == pairSSH {
 			if err == nil {
 				t.Fatalf("accepted invalid %s configuration", mode)
 			}
@@ -138,7 +138,7 @@ func TestSSHPairing(t *testing.T) {
 	if err := r.pairing.loadReceiver(); err != nil {
 		t.Fatal(err)
 	}
-	opts := pairingOptions{mode: "ssh", keys: s.pairing.keys, state: s.pairing.path}
+	opts := pairingOptions{mode: pairSSH, keys: s.pairing.keys, state: s.pairing.path}
 	if err := opts.setup(&s, true, ""); err != nil {
 		t.Fatal(err)
 	}

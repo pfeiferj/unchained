@@ -139,18 +139,28 @@ func (a *webAuth) authenticate(r *http.Request, setup, change bool) (int, string
 		}
 	}
 	if setup || change {
-		if utf8.RuneCountInString(password) < 12 || len(password) > 1024 || strings.TrimSpace(password) == "" || strings.ContainsAny(password, "\r\n") {
-			return http.StatusBadRequest, "Enter a nonblank password with at least 12 characters and at most 1024 bytes."
-		}
-		if password != r.PostForm.Get("confirm") {
-			return http.StatusBadRequest, "Passwords do not match."
-		}
-		if err := a.savePassword(password); err != nil {
-			log.Printf("save web password: %v", err)
-			return http.StatusInternalServerError, "Could not save password. Check the receiver log."
-		}
+		return a.updatePassword(password, r.PostForm.Get("confirm"))
 	}
 	return 0, ""
+}
+
+func (a *webAuth) updatePassword(password, confirm string) (int, string) {
+	if !validWebPassword(password) {
+		return http.StatusBadRequest, "Enter a nonblank password with at least 12 characters and at most 1024 bytes."
+	}
+	if password != confirm {
+		return http.StatusBadRequest, "Passwords do not match."
+	}
+	if err := a.savePassword(password); err != nil {
+		log.Printf("save web password: %v", err)
+		return http.StatusInternalServerError, "Could not save password. Check the receiver log."
+	}
+	return 0, ""
+}
+
+func validWebPassword(password string) bool {
+	return utf8.RuneCountInString(password) >= 12 && len(password) <= 1024 &&
+		strings.TrimSpace(password) != "" && !strings.ContainsAny(password, "\r\n")
 }
 
 func (a *webAuth) login(w http.ResponseWriter, r *http.Request) {

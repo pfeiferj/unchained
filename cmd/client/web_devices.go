@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -72,7 +74,7 @@ func (h *deviceHub) restore() error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer closeLogged(rows)
 	for rows.Next() {
 		var id, name, token string
 		var interval time.Duration
@@ -102,6 +104,13 @@ func (h *deviceHub) close() {
 	}
 }
 
+func openDeviceRoot(dir string, insert bool) (*os.Root, error) {
+	if err := os.Mkdir(dir, 0o700); err != nil && (insert || !os.IsExist(err)) {
+		return nil, err
+	}
+	return os.OpenRoot(dir)
+}
+
 // Called before serving requests or with mu held. Only publish a device after
 // its backup root is usable and its credentials have been committed.
 func (h *deviceHub) start(id, name, token string, insert bool, interval time.Duration) error {
@@ -111,10 +120,7 @@ func (h *deviceHub) start(id, name, token string, insert bool, interval time.Dur
 	c := h.base
 	c.token = token
 	c.dir = filepath.Join(c.dir, id)
-	if err := os.Mkdir(c.dir, 0o700); err != nil && (insert || !os.IsExist(err)) {
-		return err
-	}
-	root, err := os.OpenRoot(c.dir)
+	root, err := openDeviceRoot(c.dir, insert)
 	if err != nil {
 		return err
 	}
@@ -244,7 +250,11 @@ func (h *deviceHub) deleteRecords(id string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() {
+		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			log.Printf("rollback device deletion: %v", err)
+		}
+	}()
 	for _, query := range []string{`DELETE FROM default_device WHERE device_id=?`, `DELETE FROM sync_schedules WHERE device_id=?`, `DELETE FROM sync_devices WHERE id=?`} {
 		if _, err := tx.Exec(query, id); err != nil {
 			return err
@@ -293,52 +303,72 @@ func (h *deviceHub) schedule(w http.ResponseWriter, r *http.Request, id string, 
 	http.Redirect(w, r, h.links[index].path, http.StatusSeeOther)
 }
 
-func (h *deviceHub) addDevice(w http.ResponseWriter, r *http.Request) {
+func validDeviceName(name string) bool {
+	return name != "" && utf8.ValidString(name) && utf8.RuneCountInString(name) <= 64 && strings.IndexFunc(name, unicode.IsControl) < 0
+}
+
+func parseDeviceForm(w http.ResponseWriter, r *http.Request) error {
 	const maxForm = 8 << 10
 	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Invalid form", http.StatusBadRequest)
-		return
+		return err
 	}
-	if err := r.ParseMultipartForm(maxForm); err != nil && err != http.ErrNotMultipart {
+	if err := r.ParseMultipartForm(maxForm); err != http.ErrNotMultipart {
+		return err
+	}
+	return nil
+}
+
+func (h *deviceHub) addDevice(w http.ResponseWriter, r *http.Request) {
+	if err := parseDeviceForm(w, r); err != nil {
 		http.Error(w, "Invalid form", http.StatusBadRequest)
 		return
 	}
 	name := strings.TrimSpace(r.PostForm.Get("name"))
-	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+	if !validDeviceName(name) {
 		http.Error(w, "Enter a device name of 1 to 64 characters.", http.StatusBadRequest)
 		return
 	}
-	raw := strings.TrimSpace(r.PostForm.Get("token"))
-	if form := r.MultipartForm; form != nil && len(form.File["tokenFile"]) > 0 {
-		files := form.File["tokenFile"]
-		if raw != "" || len(files) != 1 {
-			http.Error(w, "Paste a token or upload one token file, not both.", http.StatusBadRequest)
-			return
-		}
-		file, err := files[0].Open()
-		if err != nil {
-			http.Error(w, "Cannot open token file", http.StatusBadRequest)
-			return
-		}
-		defer file.Close()
-		data, err := io.ReadAll(file)
-		if err != nil {
-			http.Error(w, "Cannot read token file", http.StatusBadRequest)
-			return
-		}
-		raw = strings.TrimSpace(string(data))
+	raw, message := deviceTokenInput(r)
+	if message != "" {
+		http.Error(w, message, http.StatusBadRequest)
+		return
 	}
 	token, err := validateToken(raw, "sync token")
 	if err != nil {
 		http.Error(w, "Upload the sender's sync.token file or paste its 64 hexadecimal characters.", http.StatusBadRequest)
 		return
 	}
+	h.registerDevice(w, r, name, token)
+}
+
+func deviceTokenInput(r *http.Request) (raw, message string) {
+	raw = strings.TrimSpace(r.PostForm.Get("token"))
+	if form := r.MultipartForm; form != nil && len(form.File["tokenFile"]) > 0 {
+		files := form.File["tokenFile"]
+		if raw != "" || len(files) != 1 {
+			return "", "Paste a token or upload one token file, not both."
+		}
+		file, err := files[0].Open()
+		if err != nil {
+			return "", "Cannot open token file"
+		}
+		defer closeLogged(file)
+		data, err := io.ReadAll(file)
+		if err != nil {
+			return "", "Cannot read token file"
+		}
+		raw = strings.TrimSpace(string(data))
+	}
+	return raw, ""
+}
+
+func (h *deviceHub) registerDevice(w http.ResponseWriter, r *http.Request, name, token string) {
 	var key [16]byte
 	rand.Read(key[:])
 	id := hex.EncodeToString(key[:])
 	h.mu.Lock()
-	err = h.start(id, name, token, true, 0)
+	err := h.start(id, name, token, true, 0)
 	h.mu.Unlock()
 	if err != nil {
 		http.Error(w, "Could not add device. Check that the name and token are unique and storage is writable.", http.StatusConflict)

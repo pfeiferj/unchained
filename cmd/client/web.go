@@ -190,6 +190,11 @@ func startReceiverUI(ctx context.Context, c config, interval time.Duration) (*re
 			return nil, err
 		}
 	}
+	u.serve(ln, origin)
+	return u, nil
+}
+
+func (u *receiverUI) serve(ln net.Listener, origin *url.URL) {
 	if origin.Host == "" {
 		origin.Host = ln.Addr().String()
 	}
@@ -200,7 +205,6 @@ func startReceiverUI(ctx context.Context, c config, interval time.Duration) (*re
 			log.Printf("receiver UI: %v", err)
 		}
 	}()
-	return u, nil
 }
 
 func (u *receiverUI) close() {

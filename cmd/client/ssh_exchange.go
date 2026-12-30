@@ -62,6 +62,16 @@ type dualDiscovery struct {
 	ssh, token chan incomingPairing
 }
 
+func (c config) pollToken(ctx context.Context) ([]byte, error) {
+	poll, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	wire, err := c.exchange(poll, "challenge", nil, false, nil)
+	if err != nil && poll.Err() != nil {
+		return nil, errIdle
+	}
+	return wire, err
+}
+
 func (d *dualDiscovery) listen(ctx context.Context, c config, useSSH bool) {
 	ready := d.token
 	if useSSH {
@@ -72,12 +82,7 @@ func (d *dualDiscovery) listen(ctx context.Context, c config, useSSH bool) {
 		if useSSH {
 			in.key, in.wire, in.first, in.err = c.discover(ctx)
 		} else {
-			poll, cancel := context.WithTimeout(ctx, 20*time.Second)
-			in.wire, in.err = c.exchange(poll, "challenge", nil, false, nil)
-			if in.err != nil && poll.Err() != nil {
-				in.err = errIdle
-			}
-			cancel()
+			in.wire, in.err = c.pollToken(ctx)
 		}
 		if in.err == errIdle {
 			continue
@@ -121,6 +126,10 @@ func (c config) nextPairing(ctx context.Context) (in incomingPairing) {
 			close(in.resume)
 		}
 	}()
+	return d.wait(ctx)
+}
+
+func (d *dualDiscovery) wait(ctx context.Context) (in incomingPairing) {
 	sshReady, tokenReady := d.ssh, d.token
 	var retry <-chan time.Time
 	for {
