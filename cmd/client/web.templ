@@ -83,15 +83,20 @@ templ shell(title string, signedIn, withMap bool) {
 	</html>
 }
 
-templ devicesPage(devices []deviceLink, signedIn bool) {
+templ devicesPage(devices []deviceLink, signedIn bool, defaultInterval string) {
 	@shell("Devices", signedIn, false) {
 		<h1>Devices</h1>
 		if len(devices) == 0 {
 			<p>Add a sender to start syncing its routes.</p>
 		} else {
 			<section class="card">
+				<p>Set how long to wait after each sync, for example 30m or 2h. Leave blank for the receiver default ({ defaultInterval }).</p>
 				for _, d := range devices {
 					<a class="route" href={ templ.URL(d.path) }><strong>{ d.name }</strong><span>View routes ›</span></a>
+					<form class="line" method="post" action={ templ.URL(d.path + "schedule") }>
+						<label>Sync interval <input class="input" name="interval" value={ d.interval } placeholder={ defaultInterval }/></label>
+						<button class="btn btn-sm" type="submit">Save interval</button>
+					</form>
 				}
 			</section>
 		}

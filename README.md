@@ -9,7 +9,7 @@ Back up recordings from a comma device to a computer. Run the same client on bot
 **On the comma device**, while parked and on an unmetered connection, start the sender with `SYNC_TOKEN` unset:
 
 ```sh
-./unchained-client-arm64 -mode send -interval 15m
+./unchained-client-arm64 -mode send
 ```
 
 The sender creates a private token on first use. **On your computer**, replace `comma` with the device's SSH address. Copy the token once, then start the receiver:
@@ -77,7 +77,7 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
   -e UNCHAINED_SERVER=http://127.0.0.1:8080 -e UNCHAINED_STUN=stun:127.0.0.1:3478 \
   -e UNCHAINED_MODE=send -e UNCHAINED_DIR=/data \
   -e UNCHAINED_CACHE=/pairing/checksums.db -e UNCHAINED_STATE_DIR=/pairing \
-  -e UNCHAINED_TOKEN_FILE=/pairing/sync.token -e UNCHAINED_INTERVAL=15m \
+  -e UNCHAINED_TOKEN_FILE=/pairing/sync.token \
   ghcr.io/pfeiferj/unchained-client:latest
 ```
 
@@ -111,12 +111,11 @@ For example, to configure a recurring sender in `client.conf`:
 ```ini
 # Sender defaults
 mode=send
-interval=15m
 max-receivers=3
 files=qlog.zst,rlog.zst
 ```
 
-Run `unchained-client -interval 5m` to override just the interval for one run. For `server.conf`, use server flags such as `listen=127.0.0.1:8080`.
+Run `unchained-client -max-receivers 1` to override just the receiver limit for one run. For `server.conf`, use server flags such as `listen=127.0.0.1:8080`.
 
 Use one `name=value` per line without leading dashes or quotes. Values use CLI syntax; `stun=` sets an empty string. Blank lines and full-line `#` comments are ignored. Paths are literal, so use absolute paths instead of `~` or `$HOME`.
 
@@ -125,7 +124,7 @@ Use one `name=value` per line without leading dashes or quotes. Values use CLI s
 Senders default to `-pairing auto`: they accept sync tokens and SSH pairing at the same time when usable SSH public keys are present at startup. If the key file is missing or contains no usable keys, token sync still works. Restart after adding your first key. To enable SSH on a comma device, configure openpilot to download your GitHub SSH public keys, then start the sender:
 
 ```sh
-./unchained-client-arm64 -mode send -interval 15m
+./unchained-client-arm64 -mode send
 ```
 
 Use `-pairing token` or `-pairing ssh` on the sender to allow only one method, or `-pairing both` to require both to initialize. Both methods share the sender's `-max-receivers` slots. Keep the SSH secret (`-pairing-file`) separate from the sync token (`-token-file`).
@@ -147,7 +146,7 @@ Enter the desired device's **eight-digit PIN**. Keep sender logs private: they c
 Register `UnchainedPairingPin` as a string Param in the fork (exclude it from logging and backups). Start the recurring SSH sender as the same user as the UI:
 
 ```sh
-./unchained-client-arm64 -mode send -pairing ssh -interval 15m \
+./unchained-client-arm64 -mode send -pairing ssh \
   -pairing-pin-param
 ```
 
@@ -199,7 +198,7 @@ Run these commands from the project root in three terminals. Start the sender be
 
 # 2. Sender
 mkdir -p sample && echo hello > sample/qlog.zst
-./build/unchained-client -server http://127.0.0.1:8080 -stun stun:127.0.0.1:3478 -mode send -token-file ./sync.token -dir ./sample -min-age 0s -interval 1m
+./build/unchained-client -server http://127.0.0.1:8080 -stun stun:127.0.0.1:3478 -mode send -token-file ./sync.token -dir ./sample -min-age 0s
 
 # 3. Receiver
 ./build/unchained-client -server http://127.0.0.1:8080 -stun stun:127.0.0.1:3478 -mode receive -token-file ./sync.token -dir ./backup
@@ -209,11 +208,13 @@ Check `backup/qlog.zst`. Later scans skip identical files. Stop each process wit
 
 ### Multiple receivers
 
-With a nonzero `-interval`, one sender can serve **three receivers concurrently** by default. Set `-max-receivers` from 1 to 8 on the sender; use 1 for serial operation. A one-shot sender still serves just one session.
+One sender can serve **three receivers concurrently** by default. Set `-max-receivers` from 1 to 8 on the sender; use 1 for serial operation. A one-shot sender still serves just one session.
 
 Copy the same `sync.token` securely to each trusted receiver. Use a separate destination for each. Receivers can choose different routes, files, and ordering within the sender's allowed files. They share the sender's checksum cache, not download progress. A disconnect affects only that session; a metered network pauses all sessions on a comma device.
 
-Each slot waits `-interval` after its session or signaling attempt ends. Slots are not reserved for specific devices: a receiver that reconnects immediately can use another available slot before the interval elapses.
+Sender slots are available immediately after a successful transfer. Use `-interval 0` on the sender for a single session. Positive sender intervals from older configurations no longer impose a delay. Upgrade receivers first to avoid older receivers reconnecting continuously.
+
+Receivers sync immediately at startup, then wait `-interval` (default `15m`) after each successful automatic sync. For example, use `-interval 30m` on the receiver for a 30-minute wait. `-min-age` still controls which files the sender can offer.
 
 ## Self-hosting
 
@@ -248,12 +249,12 @@ In `openpilot/system/manager/process_config.py`, add this entry **inside** the `
 ```python
   NativeProcess(
     "unchained", "openpilot/system/unchained",
-    ["./unchained-client", "-mode", "send", "-interval", "15m", "-files", "qlog.zst,rlog.zst"],
+    ["./unchained-client", "-mode", "send", "-files", "qlog.zst,rlog.zst"],
     only_offroad, enabled=not PC,
   ),
 ```
 
-Keep a nonzero `-interval` so the process stays alive between scans. It reads `/data/media/0/realdata` and uses the default signaling and STUN services. To self-host, add `"-server", "https://sync.example.org", "-stun", "stun:sync.example.org:3478"` to the argument list and use the same endpoints on the receiver.
+The sender stays available between scans. It reads `/data/media/0/realdata` and uses the default signaling and STUN services. To self-host, add `"-server", "https://sync.example.org", "-stun", "stun:sync.example.org:3478"` to the argument list and use the same endpoints on the receiver.
 
 ### 3. Pair and verify
 
@@ -279,7 +280,7 @@ List routes without downloading files or creating a destination. The sender must
   -route 000001a3--c20ba54385 -route-timeout 1h -bandwidth-limit 10M
 ```
 
-With `-route`, the receiver exits successfully when at least one allowed file matches, all matching files are synced, and the route snapshot is stable across the transfer. Already-synced files count. Locked segments, files newer than `-min-age`, missing routes, and selections with no permitted files cause the receiver to wait for another sender scan. Use a recurring sender (`-interval`) for automatic rechecks. Files recorded after the final scan need another run. Without `-route` or `-list-routes`, the receiver stays running.
+With `-route`, the receiver exits successfully when at least one allowed file matches, all matching files are synced, and the route snapshot is stable across the transfer. Already-synced files count. Locked segments, files newer than `-min-age`, missing routes, and selections with no permitted files cause the receiver to wait for another sender scan. Leave the sender running for automatic rechecks. Files recorded after the final scan need another run. Without `-route` or `-list-routes`, the receiver stays running.
 
 `-route-timeout` sets an overall deadline for listing or syncing a selected route, including connection and transfer time. The default is unlimited. On timeout the receiver exits with an error and retains partial files.
 
@@ -291,7 +292,7 @@ With `-route`, the receiver exits successfully when at least one allowed file ma
 ./build/unchained-client -mode receive -dir ~/unchained-devices -web 127.0.0.1:8080
 ```
 
-Under **Add device**, enter a unique name and either upload the sender’s `sync.token` file or paste its 64 hexadecimal characters. Each sender needs its own token. Choose **Switch device** to open another library or add another sender. All devices sync in the background, even when you switch views or close the browser.
+Under **Add device**, enter a unique name and either upload the sender’s `sync.token` file or paste its 64 hexadecimal characters. Each sender needs its own token. Choose **Switch device** to open another library or add another sender. All devices sync in the background, even when you switch views or close the browser. Each device starts syncing as soon as you add it. On the device list, set **Sync interval** (for example `5m` or `2h`) and click **Save interval** to override the receiver default. Save a blank field to restore the default. File requests wake a waiting receiver immediately; they do not interrupt an active transfer or postpone the next automatic sync.
 
 The receiver stores names, IDs and reusable sync tokens in `device.db` under `-state-dir`. Keep that database private and use loopback or trusted HTTPS when entering credentials. Backups live in separate `<dir>/<device-id>/` directories; `-max-storage` applies to each device separately. Keep the same state and backup directories across restarts. Existing single-device backups aren't moved automatically.
 
@@ -379,8 +380,8 @@ The v1 data channel starts with the receiver’s selection. The sender streams f
 ## Behavior
 
 - Sender defaults to `/data/media/0/realdata`. It recursively copies only selected regular files, including potentially sensitive camera footage. Use `-dir` to narrow the source. There is no ignition guard; run while parked.
-- Native comma senders (`/AGNOS` or `/TICI` present) monitor NetworkManager on the system D-Bus before signaling and during sync. Only unmetered or guessed-unmetered connections are allowed. Metered, unknown, or unavailable status pauses the sender, including one-shot runs. It retries when an unmetered connection returns without waiting for `-interval`. If notifications are unavailable, it polls once a second during sync and every 10 seconds while paused. A network switch can still carry buffered data before detection. This uses the system's primary connection status, not a Wi-Fi-only policy. Containers without the device markers and other hosts do not run this check.
+- Native comma senders (`/AGNOS` or `/TICI` present) monitor NetworkManager on the system D-Bus before signaling and during sync. Only unmetered or guessed-unmetered connections are allowed. Metered, unknown, or unavailable status pauses the sender, including one-shot runs. It retries when an unmetered connection returns. If notifications are unavailable, it polls once a second during sync and every 10 seconds while paused. A network switch can still carry buffered data before detection. This uses the system's primary connection status, not a Wi-Fi-only policy. Containers without the device markers and other hosts do not run this check.
 - Directories containing a `*.lock` entry are skipped, as are files newer than `-min-age` (default `2m`). These are heuristics, not a filesystem snapshot.
 - Changed files replace their destination only after verification. Use a dedicated destination. Neither source nor destination deletions are propagated.
-- Sender runs once unless `-interval` is supplied. Stop with Ctrl-C.
+- The sender stays running unless started with `-interval 0`. Stop with Ctrl-C.
 - Interrupted downloads stay beside the destination as `<filename>.partial`. On the next pass the sender verifies the saved prefix with SHA-256 and sends only missing bytes, restarting from zero on mismatch. The receiver verifies the full file before renaming it. Use a dedicated destination with a single writer. Keep partials for resume or remove them when the receiver is stopped to reclaim space.

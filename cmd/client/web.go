@@ -44,9 +44,39 @@ const (
 )
 
 type requestQueue struct {
-	mu      sync.Mutex
-	pending []*webRequest
-	status  map[string]string
+	mu       sync.Mutex
+	pending  []*webRequest
+	status   map[string]string
+	interval time.Duration
+	lastScan time.Time
+	changed  chan struct{}
+}
+
+func (q *requestQueue) notifyLocked() {
+	if q.changed != nil {
+		close(q.changed)
+		q.changed = nil
+	}
+}
+
+func (q *requestQueue) wait(ctx context.Context, fallback time.Duration) bool {
+	for {
+		q.mu.Lock()
+		delay := time.Until(q.lastScan.Add(cmp.Or(q.interval, fallback)))
+		if len(q.pending) > 0 || delay <= 0 {
+			q.mu.Unlock()
+			return ctx.Err() == nil
+		}
+		q.changed = make(chan struct{})
+		changed := q.changed
+		q.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-changed:
+		case <-time.After(delay):
+		}
+	}
 }
 
 func (q *requestQueue) enqueue(route, file string) bool {
@@ -64,6 +94,7 @@ func (q *requestQueue) enqueue(route, file string) bool {
 	}
 	q.pending = append(q.pending, &webRequest{route: route, file: file})
 	q.status[key] = queued
+	q.notifyLocked()
 	return true
 }
 

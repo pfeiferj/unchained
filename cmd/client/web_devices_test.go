@@ -108,9 +108,20 @@ func TestWebDevices(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	setInterval := func(value string, want int) {
+		t.Helper()
+		if w := authRequest(h, "POST", paths["a"]+"schedule", "interval="+value, nil); w.Code != want {
+			t.Fatalf("schedule %q: got %d, want %d", value, w.Code, want)
+		}
+	}
+	setInterval("0", 400)
+	setInterval("2h", 303)
 	check := func() {
 		t.Helper()
 		page := authRequest(h, "GET", "/", "", nil).Body.String()
+		if !strings.HasPrefix(hub.links[0].interval, "2h") || hub.links[1].interval != "" || !strings.Contains(page, `value="2h`) {
+			t.Fatal("expected only device a to have an interval override")
+		}
 		for name, path := range paths {
 			if !strings.Contains(page, path) || strings.Contains(page, strings.Repeat(name, 64)) {
 				t.Fatal("missing device link or exposed token")
@@ -132,4 +143,8 @@ func TestWebDevices(t *testing.T) {
 	hub = restored
 	h = (&receiverUI{hub: hub}).handler("localhost")
 	check()
+	setInterval("", 303)
+	if hub.links[0].interval != "" {
+		t.Fatal("interval override not cleared")
+	}
 }

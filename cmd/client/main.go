@@ -88,7 +88,7 @@ func main() {
 	flag.StringVar(&c.stun, "stun", "stun:unchained.pfeifer.dev:3478", "stun:host:port for NAT traversal (empty disables STUN)")
 	flag.StringVar(&c.dir, "dir", "", "source (default /data/media/0/realdata) or required destination")
 	flag.DurationVar(&c.age, "min-age", 2*time.Minute, "ignore recently modified source files")
-	interval := flag.Duration("interval", 0, "delay between scans per sender slot (zero sends once)")
+	interval := flag.Duration("interval", 15*time.Minute, "receiver delay between automatic syncs; senders always listen unless explicitly set to zero for one session")
 	flag.IntVar(&c.maxReceivers, "max-receivers", 3, "concurrent receiver slots for recurring senders (1-8)")
 	tokenFile := flag.String("token-file", "", "pairing token file (overrides SYNC_TOKEN; sender creates it, default "+defaultTokenFile+")")
 	files := flag.String("files", defaultFiles, "comma-separated filenames to send or receive")
@@ -135,8 +135,8 @@ func main() {
 		log.Fatal(err)
 	}
 	log.Printf("%s: %s", *mode, c.dir)
-	if !send {
-		*interval = 5 * time.Second
+	if !send && *interval == 0 {
+		log.Fatal("receiver -interval must be positive")
 	}
 	if err := c.run(send, *interval, *cacheFile); err != nil {
 		log.Fatal(err)
@@ -242,9 +242,12 @@ func (c config) sessionLoop(ctx context.Context, send bool, interval time.Durati
 		if ctx.Err() != nil {
 			return nil
 		}
+		delay := 5 * time.Second
 		switch {
 		case err == errIdle:
-			continue
+			if send || c.route == "" {
+				continue
+			}
 		case c.stopAfterAttempt(send, interval):
 			return err
 		case err != nil:
@@ -252,10 +255,17 @@ func (c config) sessionLoop(ctx context.Context, send bool, interval time.Durati
 		case c.list, c.route != "":
 			log.Print("request complete")
 			return nil
-		case !send:
+		case send:
 			continue
+		case c.requests != nil:
+			if !c.requests.wait(ctx, interval) {
+				return nil
+			}
+			continue
+		default:
+			delay = interval
 		}
-		if !c.waitForScan(ctx, interval) {
+		if !c.waitForScan(ctx, delay) {
 			return nil
 		}
 	}

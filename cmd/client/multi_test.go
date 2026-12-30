@@ -23,6 +23,50 @@ func stopReceiver(t *testing.T, stop context.CancelFunc, result <-chan error) {
 
 const receiverLogFile = "rlog.zst"
 
+func TestSenderSlotImmediatelyAvailable(t *testing.T) {
+	relay := httptest.NewServer(signal.Handler())
+	defer relay.Close()
+	sender := config{device: testDevice(t), server: relay.URL, token: t.Name(), dir: t.TempDir(), files: fileSet{receiverLogFile: true}, maxReceivers: 1}
+	writeSyncFixtures(t, sender.dir, []byte("test"))
+	receiver := config{device: testDevice(t), server: relay.URL, token: t.Name(), dir: t.TempDir(), files: sender.files}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- sender.loop(ctx, true, time.Hour) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	for range 2 {
+		if err := receiver.session(ctx, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestScheduledRequestWake(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	q := requestQueue{lastScan: time.Now(), interval: time.Hour}
+	done := make(chan bool, 1)
+	go func() { done <- q.wait(ctx, time.Second) }()
+	select {
+	case <-done:
+		t.Fatal("receiver did not wait for next scan")
+	case <-time.After(20 * time.Millisecond):
+	}
+	q.enqueue("a", receiverLogFile)
+	q.enqueue("b", receiverLogFile)
+	if !<-done || q.take() == nil || !q.wait(ctx, time.Hour) || q.take() == nil {
+		t.Fatal("pending requests should bypass the schedule")
+	}
+	cancel()
+	if q.wait(ctx, time.Hour) {
+		t.Fatal("scheduled wait ignored shutdown")
+	}
+}
+
 func TestConcurrentReceivers(t *testing.T) {
 	const camera = "fcamera.hevc"
 	relay := httptest.NewServer(signal.Handler())

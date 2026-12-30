@@ -225,7 +225,13 @@ func (l *link) receive(c config) error {
 	if err != nil {
 		return err
 	}
-	return l.receiveOffers(root, c.files, c.route)
+	err = l.receiveOffers(root, c.files, c.route)
+	if err == nil && l.job == nil && c.requests != nil {
+		c.requests.mu.Lock()
+		c.requests.lastScan = time.Now()
+		c.requests.mu.Unlock()
+	}
+	return err
 }
 
 func (l *link) receiveOffers(root *os.Root, files fileSet, route string) error {

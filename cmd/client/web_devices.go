@@ -20,7 +20,7 @@ import (
 
 // Keep credentials out of the data passed to templates.
 type deviceLink struct {
-	name, path string
+	name, path, interval string
 }
 
 type deviceHub struct {
@@ -49,14 +49,16 @@ func newDeviceHub(ctx context.Context, c config, interval time.Duration, auth *w
 }
 
 func (h *deviceHub) restore() error {
-	rows, err := h.base.device.db.Query(`SELECT id, name, token FROM sync_devices ORDER BY rowid`)
+	rows, err := h.base.device.db.Query(`SELECT d.id, d.name, d.token, COALESCE(s.interval_ns, 0)
+		FROM sync_devices d LEFT JOIN sync_schedules s ON s.device_id = d.id ORDER BY d.rowid`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, name, token string
-		if err := rows.Scan(&id, &name, &token); err != nil {
+		var interval time.Duration
+		if err := rows.Scan(&id, &name, &token, &interval); err != nil {
 			return err
 		}
 		if _, err := hex.DecodeString(id); err != nil || len(id) != 32 {
@@ -65,7 +67,7 @@ func (h *deviceHub) restore() error {
 		if _, err := validateToken(token, "device.db"); err != nil {
 			return err
 		}
-		if err := h.start(id, name, token, false); err != nil {
+		if err := h.start(id, name, token, false, interval); err != nil {
 			return err
 		}
 	}
@@ -84,7 +86,7 @@ func (h *deviceHub) close() {
 
 // Called before serving requests or with mu held. Only publish a device after
 // its backup root is usable and its credentials have been committed.
-func (h *deviceHub) start(id, name, token string, insert bool) error {
+func (h *deviceHub) start(id, name, token string, insert bool, interval time.Duration) error {
 	if err := h.ctx.Err(); err != nil {
 		return err
 	}
@@ -113,8 +115,17 @@ func (h *deviceHub) start(id, name, token string, insert bool) error {
 	prefix := "/devices/" + id
 	mux := http.NewServeMux()
 	ui.libraryRoutes(mux)
+	ui.requests.interval = interval
+	index := len(h.links)
+	link := deviceLink{name: name, path: prefix + "/"}
+	if interval > 0 {
+		link.interval = interval.String()
+	}
+	h.links = append(h.links, link)
+	mux.HandleFunc("POST /schedule", func(w http.ResponseWriter, r *http.Request) {
+		h.schedule(w, r, id, index, &ui.requests)
+	})
 	h.mux.Handle(prefix+"/", http.StripPrefix(prefix, mux))
-	h.links = append(h.links, deviceLink{name, prefix + "/"})
 	h.roots = append(h.roots, root)
 	h.workers.Go(func() {
 		if err := c.sessionLoop(h.ctx, false, h.interval); err != nil {
@@ -128,7 +139,42 @@ func (h *deviceHub) dashboard(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	links := slices.Clone(h.links)
 	h.mu.Unlock()
-	renderUI(w, r, devicesPage(links, h.auth != nil))
+	renderUI(w, r, devicesPage(links, h.auth != nil, h.interval.String()))
+}
+
+func (h *deviceHub) schedule(w http.ResponseWriter, r *http.Request, id string, index int, q *requestQueue) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1024)
+	if err := r.ParseForm(); err != nil || !r.PostForm.Has("interval") {
+		http.Error(w, "Invalid schedule", http.StatusBadRequest)
+		return
+	}
+	raw := strings.TrimSpace(r.PostForm.Get("interval"))
+	var interval time.Duration
+	var err error
+	if raw != "" {
+		interval, err = time.ParseDuration(raw)
+		if err != nil || interval < time.Second {
+			http.Error(w, "Enter an interval of at least 1s, such as 15m or 1h.", http.StatusBadRequest)
+			return
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if interval == 0 {
+		_, err = h.base.device.db.Exec(`DELETE FROM sync_schedules WHERE device_id = ?`, id)
+	} else {
+		_, err = h.base.device.db.Exec(`INSERT OR REPLACE INTO sync_schedules (device_id, interval_ns) VALUES (?, ?)`, id, interval)
+	}
+	if err != nil {
+		http.Error(w, "Could not save schedule", http.StatusInternalServerError)
+		return
+	}
+	h.links[index].interval = raw
+	q.mu.Lock()
+	q.interval = interval
+	q.notifyLocked()
+	q.mu.Unlock()
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (h *deviceHub) addDevice(w http.ResponseWriter, r *http.Request) {
@@ -176,7 +222,7 @@ func (h *deviceHub) addDevice(w http.ResponseWriter, r *http.Request) {
 	rand.Read(key[:])
 	id := hex.EncodeToString(key[:])
 	h.mu.Lock()
-	err = h.start(id, name, token, true)
+	err = h.start(id, name, token, true, 0)
 	h.mu.Unlock()
 	if err != nil {
 		http.Error(w, "Could not add device. Check that the name and token are unique and storage is writable.", http.StatusConflict)
