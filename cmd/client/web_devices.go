@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -131,8 +132,13 @@ func (h *deviceHub) dashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *deviceHub) addDevice(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 2048)
+	const maxForm = 8 << 10
+	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
 	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid form", http.StatusBadRequest)
+		return
+	}
+	if err := r.ParseMultipartForm(maxForm); err != nil && err != http.ErrNotMultipart {
 		http.Error(w, "Invalid form", http.StatusBadRequest)
 		return
 	}
@@ -141,9 +147,29 @@ func (h *deviceHub) addDevice(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Enter a device name of 1 to 64 characters.", http.StatusBadRequest)
 		return
 	}
-	token, err := validateToken(strings.TrimSpace(r.PostForm.Get("token")), "sync token")
+	raw := strings.TrimSpace(r.PostForm.Get("token"))
+	if form := r.MultipartForm; form != nil && len(form.File["tokenFile"]) > 0 {
+		files := form.File["tokenFile"]
+		if raw != "" || len(files) != 1 {
+			http.Error(w, "Paste a token or upload one token file, not both.", http.StatusBadRequest)
+			return
+		}
+		file, err := files[0].Open()
+		if err != nil {
+			http.Error(w, "Cannot open token file", http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+		data, err := io.ReadAll(file)
+		if err != nil {
+			http.Error(w, "Cannot read token file", http.StatusBadRequest)
+			return
+		}
+		raw = strings.TrimSpace(string(data))
+	}
+	token, err := validateToken(raw, "sync token")
 	if err != nil {
-		http.Error(w, "Enter the 64 hexadecimal characters from the sender's sync.token.", http.StatusBadRequest)
+		http.Error(w, "Upload the sender's sync.token file or paste its 64 hexadecimal characters.", http.StatusBadRequest)
 		return
 	}
 	var key [16]byte

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"mime/multipart"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -53,10 +55,40 @@ func TestWebDevices(t *testing.T) {
 	if w := authRequest(h, "POST", "/devices", "name=bad&token=invalid", nil); w.Code != 400 {
 		t.Fatal("accepted invalid token")
 	}
+	submit := func(name, pasted, uploaded string) *httptest.ResponseRecorder {
+		t.Helper()
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		form.WriteField("name", name)
+		form.WriteField("token", pasted)
+		if uploaded != "" {
+			part, err := form.CreateFormFile("tokenFile", "sync.token")
+			if err != nil {
+				t.Fatal(err)
+			}
+			part.Write([]byte(uploaded))
+		}
+		form.Close()
+		r := httptest.NewRequest("POST", "http://localhost/devices", &body)
+		r.Header.Set("Content-Type", form.FormDataContentType())
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	valid := strings.Repeat("c", 64)
+	for _, input := range [][2]string{{"", ""}, {"", "invalid"}, {valid, valid}, {"", valid + strings.Repeat(" ", 8192)}} {
+		if w := submit("bad", input[0], input[1]); w.Code != 400 {
+			t.Fatalf("expected invalid token submission to return 400, got %d", w.Code)
+		}
+	}
 	paths := map[string]string{}
 	for _, name := range []string{"a", "b"} {
 		token := strings.Repeat(name, 64)
-		w := authRequest(h, "POST", "/devices", "name="+name+"&token="+token, nil)
+		pasted, uploaded := token, ""
+		if name == "b" {
+			pasted, uploaded = "", token+"\r\n"
+		}
+		w := submit(name, pasted, uploaded)
 		if w.Code != 303 {
 			t.Fatalf("add: %d %s", w.Code, w.Body.String())
 		}

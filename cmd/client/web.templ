@@ -95,12 +95,14 @@ templ devicesPage(devices []deviceLink, signedIn bool) {
 				}
 			</section>
 		}
-		<form class="card" method="post" action="/devices" style="gap:1rem">
+		<form class="card" method="post" action="/devices" enctype="multipart/form-data" style="gap:1rem">
 			<h2>Add device</h2>
 			<label for="name">Device name</label>
 			<input class="input" id="name" name="name" maxlength="64" placeholder="My car" required/>
-			<label for="token">Sync token from the sender’s sync.token file</label>
-			<input class="input" id="token" name="token" type="password" autocomplete="off" placeholder="64 hexadecimal characters" required/>
+			<label for="token">Paste sync token</label>
+			<input class="input" id="token" name="token" type="password" autocomplete="off" placeholder="64 hexadecimal characters"/>
+			<label for="tokenFile">Or upload the sender’s sync.token file</label>
+			<input class="file-input" id="tokenFile" name="tokenFile" type="file"/>
 			<button class="btn btn-primary" type="submit">Add device</button>
 		</form>
 	}

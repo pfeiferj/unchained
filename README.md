@@ -289,7 +289,7 @@ With `-route`, the receiver exits successfully when at least one allowed file ma
 ./build/unchained-client -mode receive -dir ~/unchained-devices -web 127.0.0.1:8080
 ```
 
-Under **Add device**, enter a unique name and paste the 64 hexadecimal characters from the sender’s `sync.token`. Each sender needs its own token. Choose **Switch device** to open another library or add another sender. All devices sync in the background, even when you switch views or close the browser.
+Under **Add device**, enter a unique name and either upload the sender’s `sync.token` file or paste its 64 hexadecimal characters. Each sender needs its own token. Choose **Switch device** to open another library or add another sender. All devices sync in the background, even when you switch views or close the browser.
 
 The receiver stores names, IDs and reusable sync tokens in `device.db` under `-state-dir`. Keep that database private and use loopback or trusted HTTPS when entering credentials. Backups live in separate `<dir>/<device-id>/` directories; `-max-storage` applies to each device separately. Keep the same state and backup directories across restarts. Existing single-device backups aren't moved automatically.
 
