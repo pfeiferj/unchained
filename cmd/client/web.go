@@ -101,9 +101,6 @@ const (
 )
 
 func browserOrigin(addr *net.TCPAddr, raw string, auth *webAuth) (*url.URL, error) {
-	if auth == nil && (!addr.IP.IsLoopback() || raw != "") {
-		return nil, fmt.Errorf("non-loopback -web or -web-origin requires -web-password-file")
-	}
 	if raw == "" {
 		if len(addr.IP) == 0 || addr.IP.IsUnspecified() {
 			return nil, fmt.Errorf("wildcard -web requires -web-origin, e.g. http://localhost:8081")
@@ -114,7 +111,9 @@ func browserOrigin(addr *net.TCPAddr, raw string, auth *webAuth) (*url.URL, erro
 	if err != nil || !validBrowserOrigin(u) {
 		return nil, fmt.Errorf("-web-origin must be an HTTP or HTTPS origin without a path, e.g. https://drives.example.com")
 	}
-	auth.secure = u.Scheme == httpsScheme
+	if auth != nil {
+		auth.secure = u.Scheme == httpsScheme
+	}
 	return u, nil
 }
 
@@ -131,7 +130,7 @@ func startReceiverUI(c config) (*receiverUI, error) {
 	if err != nil {
 		return nil, fmt.Errorf("-web: %w", err)
 	}
-	auth, err := loadWebAuth(c.webPasswordFile)
+	auth, err := loadWebAuth(c)
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +173,8 @@ func (u *receiverUI) handler(host string) http.Handler {
 	if u.auth != nil {
 		public.HandleFunc("GET /login", u.auth.login)
 		public.HandleFunc("POST /login", u.auth.login)
+		mux.HandleFunc("GET /change-password", u.auth.login)
+		mux.HandleFunc("POST /change-password", u.auth.login)
 		mux.HandleFunc("POST /logout", u.auth.logout)
 		public.Handle("/", u.auth.protect(mux))
 	} else {

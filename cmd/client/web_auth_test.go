@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,11 +12,15 @@ import (
 func authFixture(t *testing.T) (*webAuth, http.Handler) {
 	t.Helper()
 	dir := t.TempDir()
-	path := filepath.Join(dir, "password")
-	if err := os.WriteFile(path, []byte("test-pass\r\n"), 0o600); err != nil {
+	c := config{device: testDevice(t)}
+	a, err := loadWebAuth(c)
+	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := loadWebAuth(path)
+	if err := a.savePassword("test-pass"); err != nil {
+		t.Fatal(err)
+	}
+	a, err = loadWebAuth(c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +76,46 @@ func TestWebLoginThrottle(t *testing.T) {
 	}
 }
 
+func TestChangeWebPassword(t *testing.T) {
+	a, h := authFixture(t)
+	const path = "/change-password"
+	const form = "&password=new-test-password&confirm=new-test-password"
+	if w := authRequest(h, http.MethodPost, path, "current=test-pass"+form, nil); w.Header().Get("Location") != loginPath {
+		t.Fatal("allowed password change without a session")
+	}
+	login := authRequest(h, http.MethodPost, loginPath, "password=test-pass", nil)
+	cookie := login.Result().Cookies()[0]
+	page := authRequest(h, http.MethodGet, path, "", cookie)
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `name="current"`) || !strings.Contains(page.Body.String(), `name="confirm"`) {
+		t.Fatal("missing password change form")
+	}
+	if w := authRequest(h, http.MethodPost, path, "current=wrong"+form, cookie); w.Code != http.StatusUnauthorized {
+		t.Fatal("accepted wrong current password")
+	}
+	if w := authRequest(h, http.MethodPost, path, "current=test-pass&password=new-test-password&confirm=wrong", cookie); w.Code != http.StatusBadRequest {
+		t.Fatal("accepted mismatched passwords")
+	}
+	w := authRequest(h, http.MethodPost, path, "current=test-pass"+form, cookie)
+	if w.Code != http.StatusSeeOther || len(w.Result().Cookies()) != 1 {
+		t.Fatalf("change failed: %d", w.Code)
+	}
+	if authRequest(h, http.MethodGet, path, "", cookie).Header().Get("Location") != loginPath {
+		t.Fatal("old session still valid")
+	}
+	if authRequest(h, http.MethodGet, path, "", w.Result().Cookies()[0]).Code != http.StatusOK {
+		t.Fatal("new session not valid")
+	}
+	reloaded, err := loadWebAuth(config{device: &device{db: a.db}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h = (&receiverUI{auth: reloaded}).handler("localhost")
+	if authRequest(h, http.MethodPost, loginPath, "password=test-pass", nil).Code != http.StatusUnauthorized ||
+		authRequest(h, http.MethodPost, loginPath, "password=new-test-password", nil).Code != http.StatusSeeOther {
+		t.Fatal("expected only the new password to work after reload")
+	}
+}
+
 func TestWebSession(t *testing.T) {
 	a, h := authFixture(t)
 	w := authRequest(h, http.MethodPost, loginPath, "password=test-pass", nil)
@@ -103,20 +146,95 @@ func TestWebSession(t *testing.T) {
 	}
 }
 
-func TestWebPasswordFile(t *testing.T) {
-	if a, err := loadWebAuth(""); err != nil || a != nil {
-		t.Fatal("login should default to disabled")
-	}
-	path := filepath.Join(t.TempDir(), "password")
-	if _, err := loadWebAuth(path); err == nil {
-		t.Fatal("missing password file accepted")
-	}
-	for _, data := range []string{"", " \n", "one\ntwo", strings.Repeat("x", 1025)} {
-		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+func TestWebPasswordSetup(t *testing.T) {
+	const password = "new-test-password"
+	var previousSalt string
+	for range 2 {
+		c := config{device: testDevice(t)}
+		a, err := loadWebAuth(c)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := loadWebAuth(path); err == nil {
-			t.Fatal("invalid password file accepted")
+		h := (&receiverUI{auth: a}).handler("localhost")
+		page := authRequest(h, http.MethodGet, loginPath, "", nil).Body.String()
+		if !strings.Contains(page, `name="confirm"`) || strings.Contains(page, `name="code"`) {
+			t.Fatal("expected setup form without the secret code")
+		}
+		post := func(body string) *httptest.ResponseRecorder {
+			return authRequest(h, http.MethodPost, loginPath, body, nil)
+		}
+		form := "password=" + password + "&confirm=" + password
+		for _, body := range []string{"password=short&confirm=short", "password=" + password + "&confirm=mismatch"} {
+			if w := post(body); w.Code < 400 || len(w.Result().Cookies()) != 0 {
+				t.Fatal("invalid setup accepted")
+			}
+		}
+		if w := post(form); w.Code != http.StatusSeeOther || len(w.Result().Cookies()) != 1 {
+			t.Fatalf("setup failed: %d", w.Code)
+		}
+		if w := post("password=another-password&confirm=another-password"); w.Code != http.StatusUnauthorized || len(w.Result().Cookies()) != 0 {
+			t.Fatal("second setup submission accepted")
+		}
+		var data string
+		err = c.device.db.QueryRow(`SELECT hash FROM web_password WHERE id = 1`).Scan(&data)
+		if err != nil || !strings.HasPrefix(data, hashPrefix) || strings.Contains(data, password) {
+			t.Fatalf("expected a stored hash: %v", err)
+		}
+		c.webNoPassword = true
+		if disabled, err := loadWebAuth(c); err != nil || disabled != nil {
+			t.Fatal("expected login to be disabled")
+		}
+		c.webNoPassword = false
+		a, err = loadWebAuth(c)
+		if err != nil || string(a.salt) == previousSalt {
+			t.Fatalf("expected a fresh salt: %v", err)
+		}
+		previousSalt = string(a.salt)
+		h = (&receiverUI{auth: a}).handler("localhost")
+		if w := post("password=" + password); w.Code != http.StatusSeeOther {
+			t.Fatal("could not sign in after restart")
+		}
+	}
+}
+
+func TestResetWebPassword(t *testing.T) {
+	c := config{device: testDevice(t)}
+	a, err := loadWebAuth(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.savePassword("forgotten-password"); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	op := trustOptions{resetWebPassword: true, list: true}
+	if err := op.manage(c.device, &out); err == nil {
+		t.Fatal("accepted reset with a peer operation")
+	}
+	op.list = false
+	if !op.management() {
+		t.Fatal("reset must exit before starting sync")
+	}
+	for _, want := range []string{"Web password cleared", "No web password was set"} {
+		out.Reset()
+		if err := op.manage(c.device, &out); err != nil || !strings.Contains(out.String(), want) {
+			t.Fatalf("reset: %s, %v", out.String(), err)
+		}
+	}
+	a, err = loadWebAuth(c)
+	if err != nil || a == nil || a.hash != nil {
+		t.Fatalf("expected first-run setup after reset: %v", err)
+	}
+}
+
+func TestInvalidWebPasswordRecord(t *testing.T) {
+	c := config{device: testDevice(t)}
+	for _, data := range []string{"", " \n", "test-pass\n", hashPrefix + "bad$hash", strings.Repeat("x", 1025)} {
+		if _, err := c.device.db.Exec(`INSERT OR REPLACE INTO web_password VALUES (1, ?)`, data); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadWebAuth(c); err == nil {
+			t.Fatal("invalid password record accepted")
 		}
 	}
 }

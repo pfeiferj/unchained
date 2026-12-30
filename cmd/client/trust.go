@@ -22,19 +22,20 @@ const (
 
 type trustOptions struct {
 	dir, enrollment, approve, revoke string
-	list                             bool
+	list, resetWebPassword           bool
 }
 
 func (o *trustOptions) flags() {
-	flag.StringVar(&o.dir, "state-dir", "", "directory for private device identity and peer records")
+	flag.StringVar(&o.dir, "state-dir", "", "directory for private device identity, peer records and web credentials")
 	flag.StringVar(&o.enrollment, "enrollment", automatic, "new peer policy: automatic or approval")
+	flag.BoolVar(&o.resetWebPassword, "reset-web-password", false, "clear the web password and exit; stop the receiver first (CLI only)")
 	flag.BoolVar(&o.list, "list-peers", false, "list peer IDs, roles and trust status and exit")
 	flag.StringVar(&o.approve, "approve-peer", "", "approve a pending device ID and exit")
 	flag.StringVar(&o.revoke, "revoke-peer", "", "revoke a device ID and exit")
 }
 
 func (o trustOptions) management() bool {
-	return o.list || o.approve != "" || o.revoke != ""
+	return o.resetWebPassword || o.list || o.approve != "" || o.revoke != ""
 }
 
 func (o trustOptions) open(c *config) error {
@@ -97,6 +98,7 @@ func openDevice(dir, policy string) (*device, error) {
 func (d *device) init() error {
 	_, err := d.db.Exec(`PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY, seed BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS web_password (id INTEGER PRIMARY KEY CHECK (id = 1), hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS peers (scope TEXT, role TEXT, id TEXT, status TEXT, seen INTEGER,
  PRIMARY KEY(scope, role, id));
 CREATE UNIQUE INDEX IF NOT EXISTS pinned_sender ON peers(scope) WHERE role='send' AND status='trusted'`)
@@ -141,6 +143,25 @@ ON CONFLICT(scope,role,id) DO UPDATE SET seen=excluded.seen RETURNING status`,
 }
 
 func (o trustOptions) manage(d *device, out io.Writer) error {
+	if o.resetWebPassword {
+		if o.list || o.approve != "" || o.revoke != "" {
+			return fmt.Errorf("-reset-web-password cannot be combined with peer operations")
+		}
+		result, err := d.db.Exec(`DELETE FROM web_password WHERE id = 1`)
+		if err != nil {
+			return fmt.Errorf("reset web password: %w", err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			_, err = fmt.Fprintln(out, "No web password was set. Check the receiver's -state-dir.")
+		} else {
+			_, err = fmt.Fprintln(out, "Web password cleared. Restart the receiver and set a new password in the web UI.")
+		}
+		return err
+	}
 	if o.list {
 		if o.approve != "" || o.revoke != "" {
 			return fmt.Errorf("choose only one peer operation")

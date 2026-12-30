@@ -23,7 +23,7 @@ import (
 type config struct {
 	webAddr                  string
 	webOrigin                string
-	webPasswordFile          string
+	webNoPassword            bool
 	requests                 *requestQueue
 	device                   *device
 	pairCredential           string

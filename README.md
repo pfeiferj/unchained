@@ -104,7 +104,7 @@ Copy one of these profiles to `client.conf` on each endpoint, or use `server.con
 | [HTTPS dashboard](examples/receiver-proxy.conf) | Serve the dashboard behind a same-host reverse proxy. Replace the example hostname. |
 | [Signaling and STUN server](examples/server.conf) | Self-host signaling behind a TLS proxy. Add the indicated endpoint settings to both clients. |
 
-Adjust absolute paths and permissions before starting. Keep each device's state directory private and separate. Start the sender first, then securely copy its `sync.token` to the receiver's configured path. For either dashboard, create a separate password file containing one strong password.
+Adjust absolute paths and permissions before starting. Keep each device's state directory private and separate. Start the sender first, then securely copy its `sync.token` to the receiver's configured path. For either dashboard, set the password in the [receiver web UI](#receiver-web-ui) on first run.
 
 For example, to configure a recurring sender in `client.conf`:
 
@@ -290,21 +290,25 @@ Add `-web 127.0.0.1:8080` to your continuous receiver and open <http://127.0.0.1
   -files qlog.zst,rlog.zst,qcamera.ts -web 127.0.0.1:8080
 ```
 
-The UI is off by default. Only a loopback listener without an origin override can run without authentication. Use the exact URL printed by the client. Without a password, other users on the same host can see camera footage and request files.
+The UI is off by default. When enabled, it requires a password on every listen address, including loopback. Use the exact URL printed by the client.
 
-**Optional login:** Add `-web-password-file "$HOME/.unchained-web-password"` to the receiver command. Store one strong, unique password in that file, outside the backup directory. For example, create a new private file in Bash:
+**Disable login:** `-web-no-password` (or `UNCHAINED_WEB_NO_PASSWORD=true`) skips login without deleting the stored password. Anyone who can reach the UI can then view footage and request files.
 
-```bash
-(umask 077; set -C; read -rs -p 'Receiver password: ' pw && printf '%s\n' "$pw" > "$HOME/.unchained-web-password")
-```
+**First sign-in:** The first person to submit a valid password sets it for the receiver. Keep the UI private until setup is complete. Open the UI and choose and confirm a unique password of at least 12 characters. The receiver signs you in and saves only an Argon2id hash with a random salt and its parameters in `device.db` in the receiver state directory. Subsequent logins need only the password.
 
-The receiver reads the password at startup and refuses to start if the specified file is missing, blank or malformed. Sign in with the password alone. Sessions expire after 12 hours, on **Sign out**, or when the receiver restarts. Restart after changing the file. Login does not add TLS: keep the UI private and use a trusted host, since browsers share cookies across ports on the same hostname.
+**Upgrading:** Remove the old password file setting and any dedicated file mount. Old passwords are not imported. Set a new password in the UI and securely dispose of any old plaintext copy.
+
+**Change password:** While signed in, select **Change password**, enter the current password, then enter and confirm the new one. This browser stays signed in and all other sessions are signed out.
+
+**Forgot your password?** Stop the receiver and run `unchained-client -reset-web-password` as the same user. If the receiver uses a custom state directory, include the same `-state-dir /path/to/state`. This command clears only the web password and exits. Restart the receiver with login enabled and keep the UI private until you set a new password. The first person to complete setup chooses it.
+
+Sessions expire after 12 hours, on **Sign out**, or when the receiver restarts. Login does not add TLS: keep the UI private and use a trusted host, since browsers share cookies across ports on the same hostname.
 
 ### Docker and reverse proxies
 
-`-web` sets the listening address. Non-loopback listeners require `-web-password-file`. For wildcard listeners such as `0.0.0.0:8081` or `[::]:8081`, also set `-web-origin` to the exact browser origin (scheme and hostname, plus any nonstandard port). An origin override always requires authentication. Use one origin per receiver, with no path prefix.
+`-web` sets the listening address. For wildcard listeners such as `0.0.0.0:8081` or `[::]:8081`, also set `-web-origin` to the exact browser origin (scheme and hostname, plus any nonstandard port). Use one origin per receiver, with no path prefix.
 
-[compose.receiver.yml](examples/compose.receiver.yml) runs the receiver independently of the signaling server. Put the sender's `sync.token` in the project directory, create the password file above, then run:
+[compose.receiver.yml](examples/compose.receiver.yml) runs the receiver independently of the signaling server. Put the sender's `sync.token` in the project directory, then run:
 
 ```sh
 mkdir -p backup receiver-state
@@ -312,7 +316,7 @@ export RECEIVER_UID=$(id -u) RECEIVER_GID=$(id -g)
 docker compose --project-directory . -f examples/compose.receiver.yml up -d
 ```
 
-Open `http://127.0.0.1:8081` on the Docker host. The receiver listens on all interfaces **inside** the container, but the host publishes the port only on loopback. Ensure the selected UID can read the secrets and write both directories. For an existing receiver, reuse its persistent state directory.
+Open `http://127.0.0.1:8081` on the Docker host and set the password on first run. The hash persists in `receiver-state/device.db`. The receiver listens on all interfaces **inside** the container, but the host publishes the port only on loopback. Ensure the selected UID can read the secrets and write both directories. For an existing receiver, reuse its persistent state directory.
 
 For remote access, keep that port private. Set `UNCHAINED_WEB_ORIGIN=https://drives.example.com` in `.env`, rerun the Compose command and use a trusted HTTPS proxy on the host. Example Caddyfile:
 

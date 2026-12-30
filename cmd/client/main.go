@@ -72,8 +72,8 @@ func (c *config) prepareDir(mode string) {
 
 func (c *config) receiverFlags() {
 	flag.Var(&c.maxStorage, "max-storage", "receiver backup bytes, optional K/M/G suffix (zero unlimited); deletes oldest files first")
-	flag.StringVar(&c.webPasswordFile, "web-password-file", "", "require login with the password in this file")
-	flag.StringVar(&c.webAddr, "web", "", "receiver web UI listen address (non-loopback requires -web-password-file)")
+	flag.BoolVar(&c.webNoPassword, "web-no-password", false, "allow anyone who can reach the receiver web UI to use it without signing in")
+	flag.StringVar(&c.webAddr, "web", "", "receiver web UI listen address (login required by default)")
 	flag.StringVar(&c.webOrigin, "web-origin", "", "browser origin for Docker or a reverse proxy (required for wildcard binds)")
 }
 
@@ -101,8 +101,12 @@ func main() {
 	c.receiverFlags()
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+	resetRequested := trust.resetWebPassword
 	if err := flagenv.Apply(flag.CommandLine, "client"); err != nil {
 		log.Fatal(err)
+	}
+	if trust.resetWebPassword && !resetRequested {
+		log.Fatal("-reset-web-password must be passed on the command line")
 	}
 	if *showVersion {
 		version.Print("unchained-client")
@@ -295,8 +299,8 @@ func (c *config) validate(mode string, interval time.Duration) {
 }
 
 func (c config) validateWeb(mode string) {
-	if (c.webPasswordFile != "" || c.webOrigin != "") && c.webAddr == "" {
-		log.Fatal("-web-password-file and -web-origin require -web")
+	if (c.webNoPassword || c.webOrigin != "") && c.webAddr == "" {
+		log.Fatal("-web-no-password and -web-origin require -web")
 	}
 	if c.webAddr != "" && (mode != receiveMode || c.list || c.route != "") {
 		log.Fatal("-web requires receive mode without -route or -list-routes")
