@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"unchained/internal/signal"
@@ -36,9 +37,119 @@ func (c *config) challenge(ctx context.Context, send bool) ([]byte, error) {
 		return c.exchange(ctx, "challenge", nil, !send, nil)
 	}
 	if send {
+		if c.token != "" {
+			return c.acceptEither(ctx)
+		}
 		return c.acceptSSH(ctx)
 	}
 	return c.requestSSH(ctx)
+}
+
+type incomingPairing struct {
+	key    ssh.PublicKey // nil for a token challenge
+	wire   []byte
+	first  bool
+	err    error
+	resume chan struct{}
+}
+
+// The listeners belong to the pool of free slots, not to one worker. A token
+// challenge must not cancel another worker's in-flight SSH invitation.
+type dualDiscovery struct {
+	waiters    int
+	cancel     context.CancelFunc
+	workers    sync.WaitGroup
+	ssh, token chan incomingPairing
+}
+
+func (d *dualDiscovery) listen(ctx context.Context, c config, useSSH bool) {
+	ready := d.token
+	if useSSH {
+		ready = d.ssh
+	}
+	for ctx.Err() == nil {
+		var in incomingPairing
+		if useSSH {
+			in.key, in.wire, in.first, in.err = c.discover(ctx)
+		} else {
+			poll, cancel := context.WithTimeout(ctx, 20*time.Second)
+			in.wire, in.err = c.exchange(poll, "challenge", nil, false, nil)
+			if in.err != nil && poll.Err() != nil {
+				in.err = errIdle
+			}
+			cancel()
+		}
+		if in.err == errIdle {
+			continue
+		}
+		in.resume = make(chan struct{})
+		select {
+		case ready <- in:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-in.resume:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func (c config) nextPairing(ctx context.Context) (in incomingPairing) {
+	p := c.pairing
+	p.discoveryMu.Lock()
+	d := p.dual
+	if d == nil {
+		poll, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		d = &dualDiscovery{cancel: cancel, ssh: make(chan incomingPairing), token: make(chan incomingPairing)}
+		p.dual = d
+		d.workers.Go(func() { d.listen(poll, c, true) })
+		d.workers.Go(func() { d.listen(poll, c, false) })
+	}
+	d.waiters++
+	p.discoveryMu.Unlock()
+	defer func() {
+		p.discoveryMu.Lock()
+		defer p.discoveryMu.Unlock()
+		d.waiters--
+		if d.waiters == 0 {
+			d.cancel()
+			d.workers.Wait()
+			p.dual = nil
+		} else if in.resume != nil {
+			close(in.resume)
+		}
+	}()
+	sshReady, tokenReady := d.ssh, d.token
+	var retry <-chan time.Time
+	for {
+		select {
+		case <-retry:
+			sshReady, tokenReady, retry = d.ssh, d.token, nil
+			continue
+		case in = <-sshReady:
+			sshReady = nil
+		case in = <-tokenReady:
+			tokenReady = nil
+		case <-ctx.Done():
+			return incomingPairing{err: ctx.Err()}
+		}
+		if in.err == nil || (sshReady == nil && tokenReady == nil) {
+			return in
+		}
+		// A missing SSH key, for example, must not abort a token login.
+		close(in.resume)
+		retry = time.After(5 * time.Second)
+	}
+}
+
+func (c *config) acceptEither(ctx context.Context) ([]byte, error) {
+	in := c.nextPairing(ctx)
+	if in.err != nil || in.key == nil {
+		return in.wire, in.err
+	}
+	return c.respondSSH(ctx, in.key, in.wire, in.first)
 }
 
 func sshDigest(label string, data []byte) []byte {

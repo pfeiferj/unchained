@@ -66,6 +66,66 @@ func pairOnce(t *testing.T, sender, receiver config) {
 	}
 }
 
+func TestDefaultSenderPairing(t *testing.T) {
+	s, receiver := pairingPeers(t)
+	opts := pairingOptions{mode: "auto", keys: s.pairing.keys, state: s.pairing.path}
+	s.pairing = nil
+	if err := opts.setup(&s, true, filepath.Join(t.TempDir(), "sync.token")); err != nil {
+		t.Fatal(err)
+	}
+	if s.pairing == nil || s.token == "" || s.token == s.pairing.secret {
+		t.Fatal("expected independent SSH and token credentials")
+	}
+	receiver.pairing.pin = s.pairing.current()
+	tokenReceiver := config{device: testDevice(t), server: s.server, token: s.token}
+	for range 2 {
+		pairOnce(t, s, tokenReceiver)
+		pairOnce(t, s, receiver)
+	}
+}
+
+func TestConcurrentSenderPairing(t *testing.T) {
+	s, receiver := pairingPeers(t)
+	token, err := createToken(filepath.Join(t.TempDir(), "sync.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.token = token
+	tokenReceiver := config{device: testDevice(t), server: s.server, token: token}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	results := make(chan error, 4)
+	for _, peer := range []config{s, s, receiver, tokenReceiver} {
+		go func() {
+			_, err := peer.authenticate(ctx, peer.device == s.device)
+			results <- err
+		}()
+	}
+	for range 4 {
+		if err := <-results; err != nil {
+			t.Error(err)
+			cancel()
+		}
+	}
+}
+
+func TestSenderPairingModes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sync.token")
+	for _, mode := range []string{"auto", "token", "both", "ssh"} {
+		o := pairingOptions{mode: mode, keys: filepath.Join(dir, "missing"), state: filepath.Join(dir, "secret")}
+		var c config
+		err := o.setup(&c, true, path)
+		if mode == "both" || mode == "ssh" {
+			if err == nil {
+				t.Fatalf("accepted invalid %s configuration", mode)
+			}
+		} else if err != nil || c.token == "" || c.pairing != nil {
+			t.Fatalf("expected token only in %s mode: %v", mode, err)
+		}
+	}
+}
+
 func TestSSHPairing(t *testing.T) {
 	s, r := pairingPeers(t)
 	old := s.pairing.current()

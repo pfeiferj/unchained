@@ -29,7 +29,7 @@ type pairingOptions struct {
 }
 
 func (o *pairingOptions) flags() {
-	flag.StringVar(&o.mode, "pairing", "token", "pairing method: token or ssh")
+	flag.StringVar(&o.mode, "pairing", "auto", "pairing method: auto (sender: token plus available SSH keys, receiver: token), token, ssh or both (sender only)")
 	flag.StringVar(&o.keys, "ssh-authorized-keys", "/data/params/d/GithubSshKeys", "sender's openpilot SSH public keys")
 	flag.StringVar(&o.identity, "ssh-key", "", "receiver SSH private key (default ~/.ssh/id_ed25519)")
 	flag.BoolVar(&o.pinParam, "pairing-pin-param", false, "Linux SSH sender: publish UnchainedPairingPin on SIGUSR1 instead of logging PINs")
@@ -37,29 +37,57 @@ func (o *pairingOptions) flags() {
 }
 
 func (o pairingOptions) setup(c *config, send bool, tokenFile string) error {
-	if o.pinParam && (!send || o.mode != "ssh") {
+	auto := o.mode == "auto" || o.mode == ""
+	if auto {
+		o.mode = "token"
+		if send {
+			o.mode = "both"
+		}
+	}
+	if o.mode != "token" && o.mode != "ssh" && !(send && o.mode == "both") {
+		return fmt.Errorf("choose -pairing auto, token, ssh or both (sender only)")
+	}
+	if o.pinParam && (!send || o.mode == "token") {
 		return fmt.Errorf("-pairing-pin-param requires an SSH sender")
 	}
-	if o.mode == "token" {
+	if o.mode != "ssh" {
 		if !send && c.webAddr != "" && tokenFile == "" && os.Getenv("SYNC_TOKEN") == "" {
 			return nil // The web UI manages sender credentials.
 		}
 		token, err := loadToken(tokenFile, send)
+		if err != nil {
+			return err
+		}
 		c.token = token
-		return err
-	}
-	if o.mode != "ssh" || tokenFile != "" {
-		return fmt.Errorf("choose -pairing token or ssh; -token-file requires token mode")
+		if o.mode == "token" {
+			return nil
+		}
+	} else if tokenFile != "" {
+		return fmt.Errorf("-token-file cannot be used with -pairing ssh")
 	}
 	p := &sshPairing{keys: o.keys, path: o.state, listener: make(chan struct{}, 1)}
 	if o.pinParam {
 		p.pinDir = "/data/params/d"
 	}
-	c.pairing = p
 	if !send {
+		c.pairing = p
 		return p.initReceiver(o.identity)
 	}
-	return p.initSender()
+	if _, err := p.authorized(); err != nil {
+		if auto && !o.pinParam && (errors.Is(err, os.ErrNotExist) || errors.Is(err, errNoSSHKeys)) {
+			log.Printf("SSH pairing inactive: %v; using token only", err)
+			return nil
+		}
+		return err
+	}
+	if err := p.initSender(); err != nil {
+		return err
+	}
+	if p.secret == c.token {
+		return errors.New("SSH pairing secret must be separate from the sync token")
+	}
+	c.pairing = p
+	return nil
 }
 
 func (p *sshPairing) initSender() error {
@@ -68,9 +96,6 @@ func (p *sshPairing) initSender() error {
 			return err
 		}
 		p.path = filepath.Join(commaStateDir, "unchained-ssh.secret")
-	}
-	if _, err := p.authorized(); err != nil {
-		return err
 	}
 	root, err := loadToken(p.path, true)
 	if err != nil {
@@ -92,6 +117,8 @@ type sshPairing struct {
 	seen               map[string]time.Time
 	last               map[string]string
 	listener           chan struct{}
+	discoveryMu        sync.Mutex
+	dual               *dualDiscovery
 }
 
 func (p *sshPairing) current() *string {
@@ -134,6 +161,8 @@ func (p *sshPairing) rotateLocked(old *string) error {
 	}
 }
 
+var errNoSSHKeys = errors.New("no usable public keys")
+
 func (p *sshPairing) authorized() ([]ssh.PublicKey, error) {
 	data, err := os.ReadFile(p.keys)
 	if err != nil {
@@ -147,7 +176,7 @@ func (p *sshPairing) authorized() ([]ssh.PublicKey, error) {
 		}
 	}
 	if len(keys) == 0 {
-		return nil, fmt.Errorf("no usable public keys in %s", p.keys)
+		return nil, fmt.Errorf("%w in %s", errNoSSHKeys, p.keys)
 	}
 	return keys, nil
 }

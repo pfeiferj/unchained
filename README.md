@@ -122,13 +122,15 @@ Use one `name=value` per line without leading dashes or quotes. Values use CLI s
 
 ## SSH pairing (optional)
 
-Token pairing remains the default. To use SSH instead, configure openpilot to download your GitHub SSH public keys, then start the sender on the comma device:
+Senders default to `-pairing auto`: they accept sync tokens and SSH pairing at the same time when usable SSH public keys are present at startup. If the key file is missing or contains no usable keys, token sync still works. Restart after adding your first key. To enable SSH on a comma device, configure openpilot to download your GitHub SSH public keys, then start the sender:
 
 ```sh
-./unchained-client-arm64 -mode send -pairing ssh -interval 15m
+./unchained-client-arm64 -mode send -interval 15m
 ```
 
-On the receiving computer, use the matching private key:
+Use `-pairing token` or `-pairing ssh` on the sender to allow only one method, or `-pairing both` to require both to initialize. Both methods share the sender's `-max-receivers` slots. Keep the SSH secret (`-pairing-file`) separate from the sync token (`-token-file`).
+
+Receivers still default to token pairing. To use SSH, specify the matching private key:
 
 ```sh
 ./unchained-client -mode receive -pairing ssh -ssh-key ~/.ssh/id_ed25519 -dir ~/backups
@@ -136,7 +138,7 @@ On the receiving computer, use the matching private key:
 
 Enter the desired device's **eight-digit PIN**. Keep sender logs private: they contain the PIN, which changes on startup and after each pairing. Rerun the receiver command to reconnect without a PIN. Encrypted keys still require a passphrase. No SSH daemon or device address is needed.
 
-- **Keys:** Both peers must use the same relay and `-pairing ssh`. Omit `-token-file`. The sender rechecks `/data/params/d/GithubSshKeys` before each connection (`-ssh-authorized-keys` overrides it). Use plain OpenSSH public keys without options. Removing a key blocks new sessions only.
+- **Keys:** Both peers must use the same relay. Use `-pairing ssh` without `-token-file` on the receiver. The sender rechecks `/data/params/d/GithubSshKeys` before each connection (`-ssh-authorized-keys` overrides it). Use plain OpenSSH public keys without options. Removing a key blocks new sessions only.
 - **Multiple devices:** Use a separate `-pairing-file` per device and SSH key, e.g. `~/.local/state/unchained/civic.pair`. The default is `~/.local/state/unchained/ssh.pair`. Move it aside to pair again. Never copy the sender's `unchained-ssh.secret`; replacing it requires all receivers to pair again.
 - **Discovery:** Anyone who knows the public key can see a live invitation. Each candidate must prove knowledge of the PIN before WebRTC setup. Reconnects use private discovery and a fresh SSH signature. If pairing times out, wait 30 seconds before retrying. An invitation allows eight attempts, with up to three replies per direct IP, including shared NATs and proxies.
 
@@ -173,7 +175,7 @@ Wait for a fresh value after signaling. The Param contains exactly eight ASCII d
 
 ## Device identity and enrollment
 
-Both sync token (default) and SSH pairing require authenticated v1 signaling and device identity verification before WebRTC setup.
+Both sync token and SSH pairing require authenticated v1 signaling and device identity verification before WebRTC setup.
 
 `-enrollment automatic` (default) trusts first contact with valid credentials, pins one sender per credential and permits multiple receivers. Use `-enrollment approval` on either side to require manual approval. An unknown peer is recorded as pending and cannot start WebRTC. Compare its full ID with the other machine's local ID over a trusted channel, approve locally, then reconnect.
 
