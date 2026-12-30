@@ -99,6 +99,8 @@ func (d *device) init() error {
 	_, err := d.db.Exec(`PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY, seed BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS web_password (id INTEGER PRIMARY KEY CHECK (id = 1), hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sync_devices (
+ id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE COLLATE NOCASE, token TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS peers (scope TEXT, role TEXT, id TEXT, status TEXT, seen INTEGER,
  PRIMARY KEY(scope, role, id));
 CREATE UNIQUE INDEX IF NOT EXISTS pinned_sender ON peers(scope) WHERE role='send' AND status='trusted'`)

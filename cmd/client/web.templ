@@ -83,9 +83,39 @@ templ shell(title string, signedIn, withMap bool) {
 	</html>
 }
 
-templ libraryPage(rows []routeSummary, total int64, signedIn bool) {
+templ devicesPage(devices []deviceLink, signedIn bool) {
+	@shell("Devices", signedIn, false) {
+		<h1>Devices</h1>
+		if len(devices) == 0 {
+			<p>Add a sender to start syncing its routes.</p>
+		} else {
+			<section class="card">
+				for _, d := range devices {
+					<a class="route" href={ templ.URL(d.path) }><strong>{ d.name }</strong><span>View routes ›</span></a>
+				}
+			</section>
+		}
+		<form class="card" method="post" action="/devices" style="gap:1rem">
+			<h2>Add device</h2>
+			<label for="name">Device name</label>
+			<input class="input" id="name" name="name" maxlength="64" placeholder="My car" required/>
+			<label for="token">Sync token from the sender’s sync.token file</label>
+			<input class="input" id="token" name="token" type="password" autocomplete="off" placeholder="64 hexadecimal characters" required/>
+			<button class="btn btn-primary" type="submit">Add device</button>
+		</form>
+	}
+}
+
+templ deviceNav(name string) {
+	if name != "" {
+		<div class="line"><strong>{ name }</strong><a class="btn btn-sm" href="/">Switch device</a></div>
+	}
+}
+
+templ libraryPage(rows []routeSummary, total int64, signedIn bool, deviceName string) {
 	@shell("Routes", signedIn, false) {
-		<div class="line"><h1>Routes</h1><a href="/" class="btn btn-sm">Refresh</a></div>
+		@deviceNav(deviceName)
+		<div class="line"><h1>Routes</h1><a href="./" class="btn btn-sm">Refresh</a></div>
 		<p>{ fmt.Sprintf("%d routes · %s stored locally",len(rows),readableSize(total)) }</p>
 		<section class="card">
 			if len(rows)==0 {
@@ -102,7 +132,8 @@ templ libraryPage(rows []routeSummary, total int64, signedIn bool) {
 
 templ routePage(v routeView, signedIn bool) {
 	@shell(v.ID, signedIn, true) {
-		<a class="link" href="/">← All routes</a>
+		@deviceNav(v.deviceName)
+		<a class="link" href="./">← All routes</a>
 		<h1>{ v.ID }</h1>
 		<p>{ fmt.Sprintf("%d segments · %d files · %s",v.Segments,v.Files,readableSize(v.Bytes)) }</p>
 		if len(v.files[quickLog])+len(v.files[rawLog]) > 0 {
@@ -123,7 +154,7 @@ templ routePage(v routeView, signedIn bool) {
 				</div>
 				for _, file := range priority {
 					for _, c := range v.clips[file] {
-						<span hidden data-camera={ file } data-url={ "/media?dir=" + url.QueryEscape(c.dir) + "&file=" + url.QueryEscape(file) } data-segment={ strconv.FormatUint(c.segment, 10) }></span>
+						<span hidden data-camera={ file } data-url={ "./media?dir=" + url.QueryEscape(c.dir) + "&file=" + url.QueryEscape(file) } data-segment={ strconv.FormatUint(c.segment, 10) }></span>
 					}
 				}
 				<video controls playsinline muted></video>
@@ -212,7 +243,7 @@ templ filePanel(v routeView) {
 				<span role="status">{ status }</span>
 				if len(local)>0 {
 					<a class="btn btn-outline btn-sm" href={ templ.URL(routeURL("/archive", v.ID) + "&file=" + url.QueryEscape(file)) } aria-label={ "Download all segments of " + file + " as ZIP" }>All segments ZIP</a>
-					<form class="line" method="get" action="/download" hx-preserve="true" id={ fmt.Sprintf("download-%x-%d", file, len(local)) }>
+					<form class="line" method="get" action="./download" hx-preserve="true" id={ fmt.Sprintf("download-%x-%d", file, len(local)) }>
 						<input type="hidden" name="file" value={ file }/>
 						<select class="select select-sm" name="dir" aria-label={ "Segment for " + file }>
 							for _, item := range local {

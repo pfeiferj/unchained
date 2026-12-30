@@ -283,7 +283,17 @@ With `-route`, the receiver exits successfully when at least one allowed file ma
 
 ## Receiver web UI
 
-Add `-web 127.0.0.1:8080` to your continuous receiver and open <http://127.0.0.1:8080/>. For example:
+**Multi-device:** Start a continuous receiver without a token file, `SYNC_TOKEN` or SSH pairing and open <http://127.0.0.1:8080/>:
+
+```sh
+./build/unchained-client -mode receive -dir ~/unchained-devices -web 127.0.0.1:8080
+```
+
+Under **Add device**, enter a unique name and paste the 64 hexadecimal characters from the sender’s `sync.token`. Each sender needs its own token. Choose **Switch device** to open another library or add another sender. All devices sync in the background, even when you switch views or close the browser.
+
+The receiver stores names, IDs and reusable sync tokens in `device.db` under `-state-dir`. Keep that database private and use loopback or trusted HTTPS when entering credentials. Backups live in separate `<dir>/<device-id>/` directories; `-max-storage` applies to each device separately. Keep the same state and backup directories across restarts. Existing single-device backups aren't moved automatically.
+
+**Single-device:** Configure `-token-file`, `SYNC_TOKEN` or SSH pairing to use the existing single library directly under `-dir`. For example:
 
 ```sh
 ./build/unchained-client -mode receive -token-file ~/sync.token -dir ~/openpilot-backup \
@@ -292,7 +302,7 @@ Add `-web 127.0.0.1:8080` to your continuous receiver and open <http://127.0.0.1
 
 The UI is off by default. When enabled, it requires a password on every listen address, including loopback. Use the exact URL printed by the client.
 
-**Disable login:** `-web-no-password` (or `UNCHAINED_WEB_NO_PASSWORD=true`) skips login without deleting the stored password. Anyone who can reach the UI can then view footage and request files.
+**Disable login:** `-web-no-password` (or `UNCHAINED_WEB_NO_PASSWORD=true`) skips login without deleting the stored password. Anyone who can reach the UI can then view footage, request files and, in multi-device mode, add senders.
 
 **First sign-in:** The first person to submit a valid password sets it for the receiver. Keep the UI private until setup is complete. Open the UI and choose and confirm a unique password of at least 12 characters. The receiver signs you in and saves only an Argon2id hash with a random salt and its parameters in `device.db` in the receiver state directory. Subsequent logins need only the password.
 
@@ -308,7 +318,7 @@ Sessions expire after 12 hours, on **Sign out**, or when the receiver restarts. 
 
 `-web` sets the listening address. For wildcard listeners such as `0.0.0.0:8081` or `[::]:8081`, also set `-web-origin` to the exact browser origin (scheme and hostname, plus any nonstandard port). Use one origin per receiver, with no path prefix.
 
-[compose.receiver.yml](examples/compose.receiver.yml) runs the receiver independently of the signaling server. Put the sender's `sync.token` in the project directory, then run:
+[compose.receiver.yml](examples/compose.receiver.yml) runs the receiver independently of the signaling server. For multi-device mode remove `UNCHAINED_TOKEN_FILE` and the `/sync.token` bind mount from the example. For single-device mode put the sender's `sync.token` in the project directory. Then run:
 
 ```sh
 mkdir -p backup receiver-state

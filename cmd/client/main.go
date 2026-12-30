@@ -71,7 +71,7 @@ func (c *config) prepareDir(mode string) {
 }
 
 func (c *config) receiverFlags() {
-	flag.Var(&c.maxStorage, "max-storage", "receiver backup bytes, optional K/M/G suffix (zero unlimited); deletes oldest files first")
+	flag.Var(&c.maxStorage, "max-storage", "receiver backup bytes per device, optional K/M/G suffix (zero unlimited); deletes oldest files first")
 	flag.BoolVar(&c.webNoPassword, "web-no-password", false, "allow anyone who can reach the receiver web UI to use it without signing in")
 	flag.StringVar(&c.webAddr, "web", "", "receiver web UI listen address (login required by default)")
 	flag.StringVar(&c.webOrigin, "web-origin", "", "browser origin for Docker or a reverse proxy (required for wildcard binds)")
@@ -183,11 +183,15 @@ func (c config) runSessions(ctx context.Context, send bool, interval time.Durati
 		if c.stopAfterAttempt(send, interval) {
 			return fmt.Errorf("-web requires a continuous receiver")
 		}
-		ui, err := startReceiverUI(c)
+		ui, err := startReceiverUI(ctx, c, interval)
 		if err != nil {
 			return err
 		}
 		defer ui.close()
+		if ui.hub != nil {
+			<-ctx.Done()
+			return nil
+		}
 		c.requests = &ui.requests
 	}
 	err := c.loop(ctx, send, interval)

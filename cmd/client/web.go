@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"embed"
 	"fmt"
 	"log"
@@ -88,6 +89,8 @@ func (q *requestQueue) finish(job *webRequest) {
 }
 
 type receiverUI struct {
+	hub      *deviceHub
+	name     string
 	auth     *webAuth
 	server   *http.Server
 	root     *os.Root
@@ -125,7 +128,7 @@ func validBrowserOrigin(u *url.URL) bool {
 		(u.Path == "" || u.Path == "/") && u.RawQuery == "" && u.Fragment == ""
 }
 
-func startReceiverUI(c config) (*receiverUI, error) {
+func startReceiverUI(ctx context.Context, c config, interval time.Duration) (*receiverUI, error) {
 	addr, err := net.ResolveTCPAddr("tcp", c.webAddr)
 	if err != nil {
 		return nil, fmt.Errorf("-web: %w", err)
@@ -148,6 +151,14 @@ func startReceiverUI(c config) (*receiverUI, error) {
 		return nil, err
 	}
 	u := &receiverUI{root: root, defaults: c.files, auth: auth}
+	if c.token == "" && c.pairing == nil {
+		u.hub, err = newDeviceHub(ctx, c, interval, auth)
+		if err != nil {
+			closeLogged(ln)
+			closeLogged(root)
+			return nil, err
+		}
+	}
 	if origin.Host == "" {
 		origin.Host = ln.Addr().String()
 	}
@@ -163,6 +174,9 @@ func startReceiverUI(c config) (*receiverUI, error) {
 
 func (u *receiverUI) close() {
 	closeLogged(u.server)
+	if u.hub != nil {
+		u.hub.close()
+	}
 	closeLogged(u.root)
 }
 
@@ -180,15 +194,11 @@ func (u *receiverUI) handler(host string) http.Handler {
 	} else {
 		public.Handle("/", mux)
 	}
-	mux.HandleFunc("GET /{$}", u.library)
-	mux.HandleFunc("GET /route", u.route)
-	mux.HandleFunc("GET /summary", u.summary)
-	mux.HandleFunc("GET /route-time", u.routeTime)
-	mux.HandleFunc("GET /files", u.route)
-	mux.HandleFunc("POST /request", u.route)
-	mux.HandleFunc("GET /media", u.serveFile)
-	mux.HandleFunc("GET /download", u.serveFile)
-	mux.HandleFunc("GET /archive", u.archive)
+	if u.hub != nil {
+		mux.Handle("/", u.hub.mux)
+	} else {
+		u.libraryRoutes(mux)
+	}
 	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.EqualFold(r.Host, host) {
 			http.Error(w, "Invalid host", http.StatusForbidden)
@@ -209,6 +219,18 @@ func renderUI(w http.ResponseWriter, r *http.Request, component templ.Component)
 	}
 }
 
+func (u *receiverUI) libraryRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /{$}", u.library)
+	mux.HandleFunc("GET /route", u.route)
+	mux.HandleFunc("GET /summary", u.summary)
+	mux.HandleFunc("GET /route-time", u.routeTime)
+	mux.HandleFunc("GET /files", u.route)
+	mux.HandleFunc("POST /request", u.route)
+	mux.HandleFunc("GET /media", u.serveFile)
+	mux.HandleFunc("GET /download", u.serveFile)
+	mux.HandleFunc("GET /archive", u.archive)
+}
+
 func (u *receiverUI) library(w http.ResponseWriter, r *http.Request) {
 	all, _ := parseFiles(defaultFiles)
 	routes, err := (selection{Files: all}).scan(r.Context(), u.root, time.Now())
@@ -227,7 +249,7 @@ func (u *receiverUI) library(w http.ResponseWriter, r *http.Request) {
 		total += row.Bytes
 	}
 	slices.Reverse(rows)
-	renderUI(w, r, libraryPage(rows, total, u.auth != nil))
+	renderUI(w, r, libraryPage(rows, total, u.auth != nil, u.name))
 }
 
 type clip struct {
@@ -236,6 +258,7 @@ type clip struct {
 }
 
 type routeView struct {
+	deviceName string
 	routeSummary
 	files    map[string][]clip
 	clips    map[string][]clip
@@ -243,7 +266,7 @@ type routeView struct {
 	status   map[string]string
 }
 
-func routeURL(path, id string) string { return path + "?id=" + url.QueryEscape(id) }
+func routeURL(path, id string) string { return "." + path + "?id=" + url.QueryEscape(id) }
 
 func (u *receiverUI) inventory(w http.ResponseWriter, r *http.Request, s selection) *inventory {
 	id := s.Route
@@ -292,7 +315,7 @@ func (u *receiverUI) route(w http.ResponseWriter, r *http.Request) {
 }
 
 func (u *receiverUI) view(inv *inventory) routeView {
-	v := routeView{routeSummary: inv.routeSummary, defaults: u.defaults, files: map[string][]clip{}, clips: map[string][]clip{}}
+	v := routeView{deviceName: u.name, routeSummary: inv.routeSummary, defaults: u.defaults, files: map[string][]clip{}, clips: map[string][]clip{}}
 	u.requests.mu.Lock()
 	v.status = maps.Clone(u.requests.status)
 	u.requests.mu.Unlock()

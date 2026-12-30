@@ -41,6 +41,9 @@ func (o pairingOptions) setup(c *config, send bool, tokenFile string) error {
 		return fmt.Errorf("-pairing-pin-param requires an SSH sender")
 	}
 	if o.mode == "token" {
+		if !send && c.webAddr != "" && tokenFile == "" && os.Getenv("SYNC_TOKEN") == "" {
+			return nil // The web UI manages sender credentials.
+		}
 		token, err := loadToken(tokenFile, send)
 		c.token = token
 		return err

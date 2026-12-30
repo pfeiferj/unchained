@@ -1,0 +1,103 @@
+package main
+
+import (
+	"context"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"unchained/internal/signal"
+)
+
+func TestWebReceiverPairing(t *testing.T) {
+	t.Setenv("SYNC_TOKEN", "")
+	o := pairingOptions{mode: "token"}
+	c := config{webAddr: "127.0.0.1:0"}
+	if err := o.setup(&c, false, ""); err != nil || c.token != "" {
+		t.Fatalf("expected web-managed devices: %v", err)
+	}
+	if err := o.setup(&config{}, false, ""); err == nil {
+		t.Fatal("accepted a receiver with neither credentials nor web UI")
+	}
+	token := strings.Repeat("a", 64)
+	t.Setenv("SYNC_TOKEN", token)
+	if err := o.setup(&c, false, ""); err != nil || c.token != token {
+		t.Fatalf("expected single device from environment: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "sync.token")
+	fileToken := strings.Repeat("b", 64)
+	if err := saveSecret(path, fileToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.setup(&c, false, path); err != nil || c.token != fileToken {
+		t.Fatalf("expected single device from file: %v", err)
+	}
+}
+
+func TestWebDevices(t *testing.T) {
+	relay := httptest.NewServer(signal.Handler())
+	defer relay.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	c := config{device: testDevice(t), server: relay.URL, dir: t.TempDir(), files: fileSet{uiLog: true}}
+	c.cache = testCache(t, c.dir)
+	hub, err := newDeviceHub(ctx, c, time.Second, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { hub.close() }()
+	h := (&receiverUI{hub: hub}).handler("localhost")
+	if w := authRequest(h, "POST", "/devices", "name=bad&token=invalid", nil); w.Code != 400 {
+		t.Fatal("accepted invalid token")
+	}
+	paths := map[string]string{}
+	for _, name := range []string{"a", "b"} {
+		token := strings.Repeat(name, 64)
+		w := authRequest(h, "POST", "/devices", "name="+name+"&token="+token, nil)
+		if w.Code != 303 {
+			t.Fatalf("add: %d %s", w.Code, w.Body.String())
+		}
+		paths[name] = w.Header().Get("Location")
+		if w := authRequest(h, "POST", "/devices", "name=duplicate&token="+token, nil); w.Code != 409 {
+			t.Fatal("accepted duplicate token")
+		}
+		src := t.TempDir()
+		if err := os.Mkdir(filepath.Join(src, "trip--0"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, "trip--0", uiLog), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sender := config{device: testDevice(t), server: relay.URL, token: token, dir: src, files: c.files}
+		if err := sender.session(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func() {
+		t.Helper()
+		page := authRequest(h, "GET", "/", "", nil).Body.String()
+		for name, path := range paths {
+			if !strings.Contains(page, path) || strings.Contains(page, strings.Repeat(name, 64)) {
+				t.Fatal("missing device link or exposed token")
+			}
+			if w := authRequest(h, "GET", path, "", nil); !strings.Contains(w.Body.String(), "./route?id=trip") {
+				t.Fatalf("missing route link: %d", w.Code)
+			}
+			if w := authRequest(h, "GET", path+"download?dir=trip--0&file="+uiLog, "", nil); w.Body.String() != name {
+				t.Fatalf("wrong device for %s: %d %q", path, w.Code, w.Body.String())
+			}
+		}
+	}
+	check()
+	hub.close()
+	restored, err := newDeviceHub(ctx, c, time.Second, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub = restored
+	h = (&receiverUI{hub: hub}).handler("localhost")
+	check()
+}

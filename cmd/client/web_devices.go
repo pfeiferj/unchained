@@ -1,0 +1,160 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Keep credentials out of the data passed to templates.
+type deviceLink struct {
+	name, path string
+}
+
+type deviceHub struct {
+	base     config
+	auth     *webAuth
+	mux      *http.ServeMux
+	ctx      context.Context
+	cancel   context.CancelFunc
+	interval time.Duration
+	workers  sync.WaitGroup
+	mu       sync.Mutex
+	links    []deviceLink
+	roots    []*os.Root
+}
+
+func newDeviceHub(ctx context.Context, c config, interval time.Duration, auth *webAuth) (*deviceHub, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	h := &deviceHub{base: c, auth: auth, mux: http.NewServeMux(), ctx: ctx, cancel: cancel, interval: interval}
+	h.mux.HandleFunc("GET /{$}", h.dashboard)
+	h.mux.HandleFunc("POST /devices", h.addDevice)
+	if err := h.restore(); err != nil {
+		h.close()
+		return nil, fmt.Errorf("load receiver devices: %w", err)
+	}
+	return h, nil
+}
+
+func (h *deviceHub) restore() error {
+	rows, err := h.base.device.db.Query(`SELECT id, name, token FROM sync_devices ORDER BY rowid`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name, token string
+		if err := rows.Scan(&id, &name, &token); err != nil {
+			return err
+		}
+		if _, err := hex.DecodeString(id); err != nil || len(id) != 32 {
+			return fmt.Errorf("invalid stored device ID")
+		}
+		if _, err := validateToken(token, "device.db"); err != nil {
+			return err
+		}
+		if err := h.start(id, name, token, false); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func (h *deviceHub) close() {
+	h.cancel()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.workers.Wait()
+	for _, root := range h.roots {
+		closeLogged(root)
+	}
+}
+
+// Called before serving requests or with mu held. Only publish a device after
+// its backup root is usable and its credentials have been committed.
+func (h *deviceHub) start(id, name, token string, insert bool) error {
+	if err := h.ctx.Err(); err != nil {
+		return err
+	}
+	c := h.base
+	c.token = token
+	c.dir = filepath.Join(c.dir, id)
+	if err := os.Mkdir(c.dir, 0o700); err != nil && (insert || !os.IsExist(err)) {
+		return err
+	}
+	root, err := os.OpenRoot(c.dir)
+	if err != nil {
+		return err
+	}
+	if insert {
+		if _, err := c.device.db.Exec(`INSERT INTO sync_devices (id, name, token) VALUES (?, ?, ?)`, id, name, token); err != nil {
+			closeLogged(root)
+			_ = os.Remove(c.dir)
+			return err
+		}
+	}
+	if c.cache != nil {
+		c.cache = &checksumCache{db: c.cache.db, root: filepath.Join(c.cache.root, id)}
+	}
+	ui := &receiverUI{root: root, name: name, auth: h.auth, defaults: c.files}
+	c.requests = &ui.requests
+	prefix := "/devices/" + id
+	mux := http.NewServeMux()
+	ui.libraryRoutes(mux)
+	h.mux.Handle(prefix+"/", http.StripPrefix(prefix, mux))
+	h.links = append(h.links, deviceLink{name, prefix + "/"})
+	h.roots = append(h.roots, root)
+	h.workers.Go(func() {
+		if err := c.sessionLoop(h.ctx, false, h.interval); err != nil {
+			log.Printf("receiver device %s: %v", id, err)
+		}
+	})
+	return nil
+}
+
+func (h *deviceHub) dashboard(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	links := slices.Clone(h.links)
+	h.mu.Unlock()
+	renderUI(w, r, devicesPage(links, h.auth != nil))
+}
+
+func (h *deviceHub) addDevice(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 2048)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid form", http.StatusBadRequest)
+		return
+	}
+	name := strings.TrimSpace(r.PostForm.Get("name"))
+	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		http.Error(w, "Enter a device name of 1 to 64 characters.", http.StatusBadRequest)
+		return
+	}
+	token, err := validateToken(strings.TrimSpace(r.PostForm.Get("token")), "sync token")
+	if err != nil {
+		http.Error(w, "Enter the 64 hexadecimal characters from the sender's sync.token.", http.StatusBadRequest)
+		return
+	}
+	var key [16]byte
+	rand.Read(key[:])
+	id := hex.EncodeToString(key[:])
+	h.mu.Lock()
+	err = h.start(id, name, token, true)
+	h.mu.Unlock()
+	if err != nil {
+		http.Error(w, "Could not add device. Check that the name and token are unique and storage is writable.", http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, "/devices/"+id+"/", http.StatusSeeOther)
+}
